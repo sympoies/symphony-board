@@ -20,7 +20,7 @@
 # If a native dependency is ever added to the production tree, this stage has to
 # go back to the target platform (drop the --platform pin), because a prebuilt
 # binary resolved here would be the wrong architecture.
-FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS deps
+FROM --platform=$BUILDPLATFORM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4 AS deps
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
 COPY packages/contract/package.json ./packages/contract/package.json
@@ -29,7 +29,7 @@ RUN corepack enable \
   && pnpm install --prod --frozen-lockfile --ignore-scripts \
   && rm -rf /root/.cache/node/corepack
 
-FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+FROM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4
 
 LABEL org.opencontainers.image.source="https://github.com/sympoies/symphony-board" \
       org.opencontainers.image.title="symphony-board" \
