@@ -18,7 +18,7 @@ function semverParts(version: string): [number, number, number] {
 
 function documentedVersions(markdown: string): string[] {
   const versions = new Set<string>();
-  for (const pattern of [/\bVersion `(\d+\.\d+\.\d+)`/g, /\badded in `(\d+\.\d+\.\d+)`/gi]) {
+  for (const pattern of [/\bVersion `(\d+\.\d+\.\d+)`/g, /\badded in `(\d+\.\d+\.\d+)`/gi, /^\|\s*`(\d+\.\d+\.\d+)`\s*\|/gm]) {
     for (const match of markdown.matchAll(pattern)) {
       const version = match[1];
       if (version) versions.add(version);

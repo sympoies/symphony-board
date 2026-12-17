@@ -1,38 +1,30 @@
 # @symphony-board/desktop
 
-macOS desktop shell for the existing `@symphony-board/ui` package.
+Thin macOS Tauri shell for `@symphony-board/ui`. It connects to a running
+`symphony-board` server over HTTP(S) and contains no SQLite store, provider
+tokens, sync daemon, or API sidecar.
 
-This is the thin-client app: it bundles the React UI and connects to a running
-`symphony-board` server over HTTP(S). It does not bundle SQLite, provider
-tokens, the sync daemon, or the read-only API sidecar.
+## Develop & Build
 
-## Develop
-
-```sh
-fnm use
-pnpm install
-pnpm desktop:dev
-```
-
-In Tauri, the UI defaults to `http://localhost:8080/`, matching the Docker
-stack. Change the server from Settings -> Server when the board is hosted on a
-long-running server.
-
-## Build A Local macOS App
+Run from the repository root:
 
 ```sh
 fnm use
 pnpm install
-pnpm desktop:build
+pnpm desktop:dev     # launch in dev mode
+pnpm desktop:build   # build release .app
 ```
 
-The local `.app` bundle is emitted under:
+Default server URL is `http://localhost:8080/` (matching the Docker SQLite
+stack). Change it under **Settings -> Connection & sync -> Server** (expand
+`Connection & sync` when collapsed).
+
+Release bundle output:
 
 ```text
 packages/desktop/src-tauri/target/release/bundle/macos/Symphony Board.app
 ```
 
-For self-use, no paid Apple Developer Program membership is required. The app is
-not notarized; a local build usually opens directly, while a downloaded release
-zip can be unblocked and installed with `scripts/install-release-app.sh` (see
-the "macOS Apps" section of [`docs/running.md`](../../docs/running.md#macos-apps)).
+Local builds require no paid Apple Developer Program membership and are not
+notarized. To install a downloaded unsigned release zip, see
+[docs/running.md](../../docs/running.md#installing-unsigned-macos-release-zips).

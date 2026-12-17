@@ -1,83 +1,53 @@
 # scripts/
 
-Small repository helper scripts. Most are read-only orientation tools; CI
-coverage scripts write only their declared coverage/badge outputs.
+Repository helper scripts. Most are read-only; CI scripts write only their
+declared outputs.
 
-## Read-only Helpers
+## Read-Only Inspection & Checks
 
-| Script | What it does |
+| Script | Purpose |
 | --- | --- |
-| `contract-summary.sh [contract.json]` | Counts sources, items by kind/state, edges by type/lifecycle, and activity by kind/action from an emitted contract. Defaults to `data/contract.json`; requires `jq`. |
-| `db-summary.sh [db_path]` | Summarizes sources, live/tombstoned items and edges, and latest sync runs with activity counts from the canonical SQLite store. Defaults to `data/symphony.db`; opens with `PRAGMA query_only`; requires `sqlite3`. |
-| `check-app-versions.sh` | Fails if any release-shipped app (`packages/{desktop,desktop-standalone,android}`) drifts from the root `package.json` version across its `package.json` and `src-tauri/{Cargo.toml,Cargo.lock,tauri.conf.json}`. `packages/ui` (pinned `0.1.0`) and `packages/contract` (own version) are intentionally excluded. Read-only; requires `jq`. Run by the CI `check` job and `pnpm run check:app-versions`. |
-| `check-release-version.sh <tag>` | Gates a release tag before any artifact is published: runs `check-app-versions.sh` (per-app vs root `package.json`) **and** asserts the tag matches root `package.json`, closing the chain `tag == package.json == per-app == bundled .app`. Read-only; requires `jq`. Run by the `publish-image.yml` `version-gate` job (a prerequisite of both `publish` and `desktop`) and re-asserted by `package-desktop-release.sh` when `--version` is given. |
+| `contract-summary.sh [contract.json]` | Counts sources, items, edges, and activities in a contract (default `data/contract.json`; needs `jq`). |
+| `db-summary.sh [db_path]` | Summarizes sources, live/tombstoned rows, and recent sync runs in SQLite using `PRAGMA query_only` (default `data/symphony.db`; needs `sqlite3`). |
+| `check-app-versions.sh` | Verifies `packages/{desktop,desktop-standalone,android}` match root `package.json` across `package.json`, `Cargo.toml`, `Cargo.lock`, and `tauri.conf.json` (needs `jq`). |
+| `check-release-version.sh <tag>` | Runs `check-app-versions.sh` and checks `<tag>` matches root `package.json`. Used by `publish-image.yml` and `package-desktop-release.sh`. |
 
-Examples:
+## Local Install & Deploy
 
-```sh
-scripts/contract-summary.sh
-scripts/db-summary.sh
-scripts/check-app-versions.sh
-```
-
-## Local Install Helper
-
-| Script | What it does |
+| Script | Purpose |
 | --- | --- |
-| `install-hooks.sh` | Installs the lefthook git hooks. Wired as the package `prepare` script, so `pnpm install` gives a fresh clone its pre-push gate. Wraps `lefthook install` for hosts that manage `core.hooksPath` globally: lefthook refuses to install while that key is set, so the install runs with the global git config hidden from it (`GIT_CONFIG_GLOBAL=/dev/null`). The hooks land in the repository's own hooks directory, where a chaining host dispatcher picks them up, and the managed path is left untouched — unlike `--reset-hooks-path` (unsets it) and `--force` (overwrites it). Skips quietly outside a git work tree; fails loudly on a repo-local `core.hooksPath`. |
-| `install-release-app.sh [PATH] [options]` | Installs a downloaded, unsigned macOS release. Extracts a release `.zip` (or takes an extracted `.app`), strips the `com.apple.quarantine` flag recursively, copies the bundle into `/Applications`, and opens it. Handles both the thin client and the standalone variants. With no `PATH`, picks the newest `Symphony-Board-*.zip` / `Symphony Board*.app` in `~/Downloads`. Options: `--no-install`, `--no-open`, `--resign`, `--downloads-dir DIR`. macOS only. |
+| `install-hooks.sh` | Installs the lefthook pre-push hook (wired as `prepare` in `package.json`) into the repo's hooks dir without altering any global `core.hooksPath`. See script header for details. |
+| `install-release-app.sh [PATH] [options]` | macOS only. Extracts an unsigned release `.zip` (or takes a `.app`), strips `com.apple.quarantine`, copies to `/Applications`, and opens it. Defaults to the newest matching file in `~/Downloads`. Options: `--no-install`, `--no-open`, `--resign`, `--downloads-dir DIR`. |
+| `active-compose-file.mjs` | Prints `docker/compose.pg.yaml` when `SYMPHONY_BOARD_ENV=postgres`, else `docker/compose.yaml` (exit 2 on invalid value). |
+| `lib/repo-env.mjs` | Shared `.env` / environment reader used by `active-compose-file.mjs`. |
 
-```sh
-scripts/install-release-app.sh
-scripts/install-release-app.sh ~/Downloads/Symphony-Board-v1.1.0-macos-arm64-unsigned.zip
-```
+## Release
 
-## Deploy Helper
-
-| Script | What it does |
+| Script | Purpose |
 | --- | --- |
-| `active-compose-file.mjs` | Prints the active compose file for `.agents/scripts/deploy.sh`: `docker/compose.pg.yaml` when `SYMPHONY_BOARD_ENV` (process env, then `.env`) is `postgres`, else `docker/compose.yaml`. The switch is parsed by `lib/repo-env.mjs`. Exit 2 on an unsupported value. |
+| `release.sh [--dry-run\|--execute\|--resume\|--verify-only] [--version X.Y.Z]` | Cuts or verifies a GitHub Release (GHCR images + macOS bundles). See [RELEASING.md](../RELEASING.md). |
+| `package-desktop-release.sh [options]` | Builds thin and standalone macOS `.app` bundles, zips them as unsigned release assets, and writes `SHA256SUMS`. |
 
-## Release Helper
+## Demo
 
-| Script | What it does |
+| Script | Purpose |
 | --- | --- |
-| `release.sh [--dry-run\|--execute\|--resume\|--verify-only] [--version X.Y.Z]` | Cuts a GitHub Release that publishes the GHCR images and the unsigned macOS desktop assets. `--execute` refuses a dirty tree, a non-`main` branch, or a local `main` that differs from `origin/main`; the inspecting modes do not. `--execute` returns once the Release exists and leaves verification to `publish-image.yml`, which checks the GHCR manifests and the desktop assets itself; `--wait` blocks on that run and verifies locally instead. `--resume` recovers a release whose post-create workflow wait was interrupted: it mutates nothing, and re-attaches to the `publish-image` run for the released commit before verifying. See [../RELEASING.md](../RELEASING.md). |
-| `package-desktop-release.sh [options]` | Builds the thin and standalone macOS `.app` bundles, zips them as unsigned release assets, and writes SHA256 sums. |
+| `demo/build-demo-contract.sh` | Regenerates `site/demo-contract.json` from public-only `config/sources.demo.json` using a throwaway `data/demo.db`. Needs `GITHUB_TOKEN` and `GITLAB_TOKEN`. |
+| `demo/narrow-landing-window.mjs [contract.json] [days]` | Idempotent post-step that narrows only `item_window.window` on a frozen demo contract to a trailing N-day landing window. |
 
-```sh
-scripts/release.sh --dry-run
-scripts/release.sh --execute
-scripts/release.sh --resume --version v0.1.0
-```
+## CI
 
-## Demo Helper
-
-| Script | What it does |
+| Script | Purpose |
 | --- | --- |
-| `demo/build-demo-contract.sh` | Regenerates the frozen GitHub Pages demo contract (`site/demo-contract.json`) by running the normal sync → emit pipeline against the **public-only** sources in `config/sources.demo.json` (the sympoies org on GitHub + `gitlab-org/labkit` on GitLab.com). The result is a committed one-shot snapshot, so every item / commit / review / activity on the demo links to a live provider URL. Requires `GITHUB_TOKEN` and a gitlab.com `GITLAB_TOKEN` (env-ref only); writes a throwaway `data/demo.db`. |
-| `demo/narrow-landing-window.mjs [contract.json] [days]` | Offline post-step of `build-demo-contract.sh`: narrows only `item_window.window` of the frozen demo contract to a trailing N-day landing window, leaving the payload untouched. Idempotent. |
+| `ci/coverage.sh` | Runs backend and UI `.ts` logic coverage via `c8`, merges LCOV, and enforces the line floor. React `.tsx` is gated by render-smoke instead. |
+| `ci/coverage-summary.sh [lcov]` | Emits a Markdown coverage summary for CI job summaries and PR comments. |
+| `ci/coverage-badge.sh [lcov] [out.svg]` | Renders the SVG coverage badge published to the `coverage-badge` branch. |
+| `ci/pg-e2e.sh` | Runs the store-conformance suite and live e2e against a throwaway Postgres container (`pnpm run test:pg-e2e`; needs Docker). |
+| `ci/pg-compose-smoke.sh` | Builds images, starts an isolated `compose.pg.yaml` stack, validates the served contract, and checks `/api/stats` reports `driver: "postgres"` (`pnpm run test:pg-compose`; needs Docker). |
+| `ci/dispatch-release.sh <owner/repo>` | Sends a `repository_dispatch` from `publish-image.yml` (stdin payload, requires HTTP 204) and optionally waits for a correlated downstream run. Needs `DISPATCH_TOKEN`. |
 
-```sh
-GITHUB_TOKEN=$(gh auth token) GITLAB_TOKEN=glpat-... scripts/demo/build-demo-contract.sh
-```
+## Fixtures & Package Scripts
 
-## CI Helpers
-
-| Script | What it does |
-| --- | --- |
-| `ci/coverage.sh` | Runs backend and UI logic coverage with `c8`, merges LCOV, and enforces the line floor. |
-| `ci/coverage-summary.sh [lcov]` | Emits a Markdown coverage summary with worst-covered files. Used by CI job summary and PR comment. |
-| `ci/coverage-badge.sh [lcov] [out.svg]` | Renders the self-hosted coverage badge SVG published from CI to the `coverage-badge` branch. |
-| `ci/pg-e2e.sh` | Composes up a throwaway Postgres, runs the store-conformance suite with the Postgres driver registered plus the live e2e, then tears down. The `pnpm run test:pg-e2e` / CI `pg` gate. Needs Docker. |
-| `ci/dispatch-release.sh <owner/repo>` | Posts a `repository_dispatch` (payload on stdin) to a downstream repo from `publish-image.yml` and fails unless GitHub accepts it; with `DISPATCH_EXPECT_WORKFLOW` / `DISPATCH_EXPECT_RUN_NAME` it also waits for the correlated downstream run to succeed. Needs `DISPATCH_TOKEN`. |
-| `ci/pg-compose-smoke.sh` | Builds the backend and UI images, starts the isolated `docker/compose.pg.yaml` stack, and asserts the served contract and `/api/stats` reporting `driver: "postgres"`. The `pnpm run test:pg-compose` / CI `pg_compose` gate. Needs Docker. |
-
-Coverage covers backend `.ts` files and UI `.ts` view-model logic. The React
-`.tsx` layer is gated by the UI render-smoke, not by a percentage.
-
-## Fixture Scripts
-
-Provider fixture seeders and the UI probe live in
-[`scripts/fixtures`](fixtures). The seeders mutate throwaway provider projects;
-the probe is read-only against an already-served board.
+- Provider fixture seeders and UI probe: [scripts/fixtures/README.md](fixtures/README.md)
+- Standalone Node sidecar helper: `packages/desktop-standalone/scripts/prepare-node-sidecar.sh`
+- Android generated-project setup: `packages/android/scripts/prepare-generated-android.mjs`

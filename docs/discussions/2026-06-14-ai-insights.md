@@ -1,178 +1,73 @@
-# AI Progress Insights for symphony-board — Implementation Handoff
+# AI Progress Insights (Discussion Snapshot)
 
-- **Status:** Captured idea. Not scheduled, not implementing now.
-- **Date:** 2026-06-14
-- **Source:** In-session design discussion (product fit, UI placement, model/cost).
-- **Intended next step:** Drive the open decisions through the linked follow-up
-  issue. Graduate to an L2 plan only when a build is actually scheduled.
+> **Dated snapshot (2026-06-14) — unscheduled idea.** Captured prior to contract
+> v4 and the Live UI. For current product architecture, contract rules, and
+> operational surfaces, see [DESIGN.md](../DESIGN.md),
+> [CONTRACT.md](../CONTRACT.md), and
+> [runtime-control-reference.md](../runtime-control-reference.md).
 
-## Purpose
+## Adopted Direction
 
-Capture the converged thinking on adding AI "project-progress summarization" to
-symphony-board so a later session can pick it up without re-litigating the
-settled parts. The open *decisions* (model per mode, data residency, exact UI
-entry points, v1 insight scope) live in the follow-up issue, not here.
+- **Read/insight lens, never a writer.** AI features consume canonical data to
+  produce summaries, signals, and answers. They never write issues, labels, or
+  PR/MRs back to providers.
+- **Two complementary modes:**
+  - **Mode A (precomputed):** Emit-time digests, weekly synthesis, risk/stale
+    signals, and suggested grouping baked into the contract so the read-only UI
+    renders them like any other field.
+  - **Mode B (interactive Q&A):** Natural-language questions answered with a
+    live model call (e.g. "what's blocked this week?").
+- **Cheap-tier models.** Summarization over structured records does not need
+  frontier models. Candidates evaluated in this discussion were `gpt-5.4-mini`
+  and `Claude Haiku 4.5` (not Opus / GPT-5 / Gemini-Pro class).
+- **Data residency over cost.** With prompt caching and batching for Mode A,
+  spend is minimal for a personal or small-team board. The primary decision
+  driver is whether internal work items may be sent to a cloud LLM.
 
-## Confirmed facts (about the current product)
+## Implementation Boundaries
 
-- symphony-board is a provider-agnostic work-item aggregator: GitHub/GitLab →
-  canonical store (SQLite default, Postgres opt-in) → versioned JSON contract
-  (currently major v3, emitted `3.3.0`) → a **read-only-toward-providers** UI.
-  See `docs/DESIGN.md`.
-- Three separated layers: `raw store → canonical DB → versioned contract`.
-  `normalize` and `buildContract` are **pure** (no network/IO); network lives in
-  `src/sources/*`, DB IO in `src/db/*`, orchestration in the sync runner/daemon.
-  See `AGENTS.md` Boundaries.
-- The UI never writes issues/labels/PRs back to providers. It does have two
-  **capability-split control planes** — sync-control and config-control — that
-  share one pattern: writer-owned, gated by an env flag **plus** a same-origin
-  custom header (`X-Symphony-Sync-Control`), served by the writer (Docker
-  `board` daemon / standalone `app-server`) and **never** the read-only `api`/
-  `web` sidecars; standalone defaults them ON, Docker OFF. See `docs/DESIGN.md`
-  → UI-Triggered Sync Control Plane / Writer-Owned Config Control Plane.
-- UI pages today: Board (status columns + cross-cut "Spotlight" lanes:
-  Follow-up / Plan-tracking / PR), Graph, Activity, Commits, Repo Analytics,
-  Settings, plus a hidden Diagnostics page. Note: "Spotlight" here is a
-  Board-lane concept, **not** a ⌘K command palette.
-- Tokens/secrets are referenced by env-var **name** and read from the
-  environment, never inlined or committed; secrets are write-only across the
-  control surface. See `AGENTS.md` / `docs/DESIGN.md`.
-- Contract versioning: additive optional/nullable fields are a **minor** bump;
-  removing/renaming/repurposing is **major**. See `docs/CONTRACT.md`.
+- **Emit-time enrichment outside pure layers.** Model calls are network I/O and
+  must never live in `normalize` or `buildContract`. Mode A belongs in an
+  emit-time enrichment stage orchestrated by the writer daemon, adding optional
+  fields to the contract as a minor version bump.
+- **Diff-aware caching.** Re-summarize only items changed since the previous
+  emitted snapshot (keyed on per-item `updated_at` / `last_seen_at` or a content
+  hash). Never key on `contract_version`, which changes only on schema bumps and
+  would leave summaries stale.
+- **Explicit `/api/range` rule.** `GET /api/range` runs on demand in the
+  read-only `api` sidecar outside the daemon emit. An eventual build must either
+  omit Mode A fields on range responses (labeling them unavailable in the UI) or
+  serve range-scoped cached results without the read-only sidecar calling a
+  model. Never silently reuse full-board summaries for a narrow window.
+- **Mode B control plane (default OFF everywhere).** Follow the writer-owned,
+  capability-split control plane pattern (env flag + `X-Symphony-Sync-Control`
+  header, served by `board` / `app-server`, never `api` / `web`). Unlike
+  sync/config control, default the AI capability **OFF** on every deployment —
+  standalone included — until a provider and data-residency policy are
+  explicitly configured.
+- **Secrets by env-var name.** Reference API keys by env-var name only; never
+  inline, commit, or ship them in any client or Tauri bundle. All model calls
+  execute server-side.
+- **Prompt caching.** Treat the contract/board snapshot as a stable cached
+  prefix for both modes.
 
-## Decisions (adopted direction from this discussion)
+## Risks and Guardrails
 
-1. **AI is a read/insight lens, never a writer.** Every AI feature consumes the
-   canonical data and produces summaries/signals/answers. It must not write back
-   to providers — that stays an explicit non-goal and preserves the product's
-   read-only-toward-providers identity. (A write/agent surface would be a
-   different product, closer to the predecessor that wrote into GitHub Projects.)
-2. **Two complementary modes, both wanted — neither replaces the other:**
-   - **Mode A — precomputed insights baked into the contract.** Generated at
-     emit time (digests, weekly synthesis, risk/stale signals, suggested
-     grouping). The read-only UI renders them like any other contract field.
-   - **Mode B — interactive Q&A over the board.** Natural-language questions
-     answered with a live model call ("what's blocked this week?", "who is
-     overloaded?").
-3. **Model leaning: the cheap tier, not a frontier model.** The task is
-   summarization/synthesis over structured records — light work. Current
-   candidates to evaluate/use are **`gpt-5.4-mini`** and **`Claude Haiku 4.5`**.
-   Explicitly *not* Opus / GPT-5-class / Gemini-Pro.
-4. **Cost is not the blocker; data residency and quality are.** At the cheap
-   tier, with prompt caching (the contract is a stable prefix) and batch for
-   Mode A, the spend is cents/month for a personal/small-team board. The real
-   decision driver is whether internal work items may be sent to a cloud LLM.
+- **Data residency.** Cloud APIs send internal work items (including private or
+  self-hosted GitLab data) off-host. Verify no-training and retention terms
+  before shipping; a local model (e.g. Ollama on the writer host) is the
+  fallback if policy forbids cloud egress.
+- **Layer purity.** Keep model calls out of `normalize` and `buildContract` so
+  offline replay against stored raw payloads stays intact.
+- **Trust and labeling.** Clearly label AI-derived output and keep it
+  dismissible/toggleable; never present it as provider truth.
+- **Gate all model-spending routes.** Unlike sync/config control, gate **every**
+  route that triggers a model call or returns AI output — including `GET`
+  routes, which still spend credentials and egress board data. Only pure
+  capability probes remain ungated.
 
-## Scope
+## Open Decisions
 
-- Mode A and Mode B as defined above, generating insights over the existing
-  canonical/contract data.
-
-## Non-scope
-
-- Provider write-back of any kind (unchanged non-goal).
-- New provider kinds; splitting UI/contract into separate repos.
-- Any implementation or L2 plan right now. This is idea capture.
-
-## Implementation boundaries (repo-faithful "how", for the later build)
-
-- **Mode A enrichment runs in the emit/daemon orchestration path, never in the
-  pure layers.** The model call is network, so it cannot live in `normalize` or
-  `buildContract`; it belongs in a new emit-time enrichment stage the writer
-  daemon orchestrates. Output is folded into the contract as **additive optional
-  fields → minor version bump** per `docs/CONTRACT.md`. Make it **diff-aware**:
-  re-summarize only what changed since the **previous emitted contract snapshot**
-  (keyed on per-item `updated_at` / `last_seen_at` or a per-item content hash),
-  so a run does not re-pay for the whole board. Do **not** key the diff on
-  `contract_version` — that is the schema semver, manually bumped only on schema
-  changes (`docs/CONTRACT.md`), so it stays constant across ordinary emits and
-  keying on it would leave summaries stale until the next schema bump.
-- **Range responses need an explicit enrichment rule.** Mode A enrichment is
-  emit-path only, but custom time ranges are served by `GET /api/range` — a
-  read-only projection built on demand by the read-only `api` sidecar **outside**
-  the daemon emit (`docs/CONTRACT.md` → Range Query). Pick one and state it: AI
-  fields are emit-path-only and the UI **suppresses/labels them as unavailable**
-  on range responses, **or** a cached/range-aware enrichment serves range-scoped
-  fields without the read-only sidecar making a model call. A range response must
-  **never** silently reuse full-board summaries for a narrow window.
-- **Mode B follows the existing control-plane precedent.** Add it as a third
-  **writer-owned, capability-split AI control plane** — same env-flag + same-
-  origin-header gating as sync/config control, served by the writer
-  (`board` daemon / standalone `app-server`), **never** the read-only `api`/`web`
-  sidecars. This keeps the read-only sidecar discipline intact. **Unlike
-  sync/config control, the AI capability defaults OFF on every deployment**
-  (standalone included) until an AI provider and data-residency policy are
-  explicitly configured: the sync/config ON-by-default is for same-user *local
-  writer* actions, whereas an AI plane can egress internal board data to a
-  third-party cloud model (see Risks → Data residency).
-- **API key handling matches the existing secret rule.** Keyed by env-var
-  *name*, read from the environment, never inlined or committed, never shipped in
-  the renderer / Tauri JS bundle. The model call happens server-side (daemon for
-  A, writer/app-server for B).
-- **Prompt caching:** treat the contract/board snapshot as the stable cached
-  prefix for both modes to land cheap-tier cached-input pricing.
-
-## Requirements (light)
-
-- **A:** an emit-time enrichment stage producing contract insight fields
-  (batchable, diff-aware); a UI surface to render them.
-- **B:** a writer-owned control-plane endpoint that answers NL queries over the
-  current store/contract; a UI "ask" surface.
-
-## Acceptance criteria (for the eventual build)
-
-- read-only-toward-providers invariant preserved; no API key in any client
-  bundle.
-- Mode A contract change done via the `docs/CONTRACT.md` flow (schema + types +
-  version bump + tests) as a minor bump.
-- Both modes sit behind capability flags, consistent with sync/config control.
-- AI-derived content is clearly labeled as AI output and toggleable; never
-  presented as provider truth.
-- Per-run cost stays in the cheap tier (cheap-tier model + caching + batch).
-
-## Validation plan (for the eventual build)
-
-- Contract change → backend + UI + contract-validation gates per
-  `DEVELOPMENT.md` (`pnpm run typecheck`, `pnpm test`, UI build/test/smoke,
-  `pnpm run emit`/`validate`).
-- Control-plane addition → mirror the sync-control safety model (env flag +
-  same-origin custom header). For the AI plane the gate keys on **any route that
-  triggers a model call or returns AI output**, not just mutations — only pure
-  availability/capability probes stay ungated. A Mode B answer endpoint spends
-  the server-side key and egresses board data even on a `GET`, so it must not be
-  treated as a harmless read-only route.
-
-## Risks and guardrails
-
-- **Data residency.** The leaning candidates (`gpt-5.4-mini`, `Claude Haiku
-  4.5`) are US-hosted cloud APIs; internal/company work items (incl. GitLab,
-  potentially self-hosted) would leave the machine. Confirm no-training /
-  retention terms before shipping. A local model (e.g. Ollama on the writer
-  host) is the deferred privacy alternative if policy forbids cloud.
-- **Layer purity.** Keep the AI call out of `normalize`/`buildContract` so
-  replay-against-stored-raw stays intact.
-- **Trust.** AI output must be visibly AI-derived and dismissible; it must not
-  be confused with provider-sourced fields.
-
-## Retention intent
-
-Captured discussion under `docs/discussions/`. Promote the settled parts into
-`docs/DESIGN.md` if/when a build is scheduled and decisions firm up. No cleanup
-required before then.
-
-## Read-first references
-
-- `docs/DESIGN.md` — three layers, contract versioning, the two existing control
-  planes, UI pages.
-- `docs/CONTRACT.md` — contract change flow and semver rules.
-- `AGENTS.md` — layer-purity and secret-handling boundaries.
-
-## Recommended next artifact
-
-A lightweight follow-up issue (the one linked to this doc) to host the open
-decisions below. Graduate to an L2 plan bundle only when a build is scheduled.
-
-> Open decisions are tracked in the follow-up issue, not in this document:
-> model-per-mode, data-residency policy, Mode B's exact UI entry point, Mode A's
-> surfacing (dedicated Digest page vs. an AI lens toggle vs. both), and the v1
-> insight scope.
+Tracked outside this document until a build is scheduled: model-per-mode,
+data-residency policy, Mode B's UI entry point, Mode A's surfacing (dedicated
+page vs. lens toggle vs. both), and v1 insight scope.

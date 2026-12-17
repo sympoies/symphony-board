@@ -1,21 +1,29 @@
-# Documentation map
+# Documentation
 
-Choose the entrypoint for the question you are answering. The root
-[README](../README.md) contains the product overview and quick start.
+Entrypoint for `symphony-board` documentation. Start with the root [README](../README.md) for the product overview and quick start.
+
+## Core Guides
 
 | Need | Document |
 | --- | --- |
-| Configure sources, run a sync, deploy a stack, or use the apps | [Running Symphony Board](running.md) |
-| Inspect runtime cadence, control APIs, or diagnostic routes | [Runtime and control API reference](runtime-control-reference.md) |
-| Understand architecture, identity, disappearance and writer boundaries | [Design](DESIGN.md) |
-| Read the emitted contract, version history and compatibility rules | [Contract](CONTRACT.md) |
-| Set up development, choose validation, or change a subsystem | [Development reference](development-reference.md), starting from [DEVELOPMENT.md](../DEVELOPMENT.md) |
-| Look up prior engineering decisions and delivered changes | [Development log](devlog/README.md) |
+| Configure sources, run syncs, deploy Docker, or enable Live | [Running Symphony Board](running.md) |
+| Inspect HTTP routes, control-plane flags, and sync cadence | [Runtime and control API reference](runtime-control-reference.md) |
+| Understand architecture, identity, and writer boundaries | [Design](DESIGN.md) |
+| Read the emitted JSON contract schema and version history | [Contract](CONTRACT.md) |
+| Set up a dev environment, run checks, or change a subsystem | [DEVELOPMENT.md](../DEVELOPMENT.md) |
+| Cut releases and verify published artifacts | [RELEASING.md](../RELEASING.md) |
+| Browse repository helper and CI scripts | [scripts/README.md](../scripts/README.md) |
+| Look up agent-specific repository rules | [AGENTS.md](../AGENTS.md) |
+| Search historical engineering notes | [Development log](devlog/README.md) |
 
-Package-owned documentation remains beside the package:
+## Package Guides
 
-- [Contract package](../packages/contract/README.md)
-- [UI package](../packages/ui/README.md)
+| Package | Document |
+| --- | --- |
+| `@symphony-board/contract` (JSON Schema & DTOs) | [packages/contract/README.md](../packages/contract/README.md) |
+| `@symphony-board/ui` (Vite + React web UI) | [packages/ui/README.md](../packages/ui/README.md) |
+| `@symphony-board/desktop` (thin macOS client) | [packages/desktop/README.md](../packages/desktop/README.md) |
+| `@symphony-board/desktop-standalone` (self-contained macOS app) | [packages/desktop-standalone/README.md](../packages/desktop-standalone/README.md) |
+| `@symphony-board/android` (thin Android client) | [packages/android/README.md](../packages/android/README.md) |
 
-Draft discussions remain in `docs/discussions/`; the canonical documents above
-own current behavior and operational guidance.
+Unscheduled design notes live in [discussions/](discussions/).

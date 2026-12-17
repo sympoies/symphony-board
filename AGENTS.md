@@ -35,16 +35,15 @@ producer config/tokens (see `docs/DESIGN.md`).
 
 ## Development workflow
 
-- Read `DEVELOPMENT.md` for maintenance principles and
-  `docs/development-reference.md` for detailed change-path and validation
+- Read `DEVELOPMENT.md` for maintenance principles, change paths, and validation
   guidance. Read `docs/DESIGN.md` and `docs/CONTRACT.md` before changing
   behavior or the data model.
 - Toolchain: Node via **fnm** (`.node-version`), package manager **pnpm**
   (`packageManager` in `package.json`). Backend TypeScript runs under Node 24
   stripping with no backend build step; the UI package (`packages/ui`) is the
   Vite + React build step.
-- Validate before committing: `pnpm run typecheck && pnpm test`. The detailed
-  validation routing lives in `docs/development-reference.md`; also run
+- Validate before committing: `pnpm run typecheck && pnpm test`. The full
+  validation matrix lives in `DEVELOPMENT.md`; also run
   `pnpm --filter @symphony-board/ui run build`, UI tests, and UI smoke when the
   change touches UI, contract, shared view-model behavior, or docs that describe
   those paths. Run a `--dry-run` sync when touching a source or the engine, and
@@ -61,10 +60,8 @@ producer config/tokens (see `docs/DESIGN.md`).
 
 ## Documentation and delivery
 
-- [`DEVELOPMENT.md`](DEVELOPMENT.md) owns contributor principles and the
-  routine finish-line.
-  [`docs/development-reference.md`](docs/development-reference.md) owns
-  detailed change-path and validation routing.
+- [`DEVELOPMENT.md`](DEVELOPMENT.md) owns contributor principles, layout,
+  change paths, and validation gates.
 - [`docs/DESIGN.md`](docs/DESIGN.md) and [`docs/CONTRACT.md`](docs/CONTRACT.md)
   own normative architecture and public-contract decisions. Helper commands
   remain indexed in [`scripts/README.md`](scripts/README.md).
