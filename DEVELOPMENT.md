@@ -97,6 +97,11 @@ Add the extra gates that match your change:
 | **Desktop apps** | `pnpm desktop:build`<br>`pnpm desktop-standalone:build` | macOS; standalone bundles the active Node 24 binary. |
 | **Android app** | `pnpm android:build:apk` | Requires Android SDK/NDK; see [packages/android/README.md](packages/android/README.md). |
 
+Desktop release packaging accepts only Apple Silicon (`aarch64-apple-darwin`).
+With no `--target`, the packaging script checks the Rust host target and
+rejects Intel macOS and other targets. Coordinate scheduled browser or
+desktop acceptance with the test owner.
+
 Useful CLI utility: `pnpm run review-candidates` (discovery over the local
 canonical store).
 

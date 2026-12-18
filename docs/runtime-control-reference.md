@@ -33,6 +33,12 @@ Operational companion to [DESIGN.md](DESIGN.md) (architecture),
   finished full `sync_run` (`shouldRunStandaloneFullSync`), not `iteration %
   fullEvery === 0`.
 
+The Docker `board` healthcheck requires a contract plus either a contract age
+within `max(30 minutes, 2 × INTERVAL)` or a `sync-progress.json` heartbeat
+within ten minutes. The daemon refreshes that file at most once per minute
+after a successful provider response (2xx). This keeps progressing long sweeps
+healthy. Custom deployments can run the same `src/cli/healthcheck.ts` probe.
+
 ## HTTP Routes
 
 All API and contract responses set `Cache-Control: no-store`. In Docker, `web`
@@ -43,10 +49,11 @@ proxies specific paths to `board` and `live`, and falls through `/api/` to
 | --- | --- | --- | --- |
 | `web` / `app-server` | `GET` | `/contract.json` | Emitted contract (`web` uses `gzip_static`; `app-server` uses mtime-keyed gzip cache). `404` before first emit. |
 | `web` / `app-server` | `GET`, `HEAD` | `/contract.json.gz` | Raw precompressed bytes (`HEAD` recovers encoded length in native clients). |
-| `api` / `app-server` | `GET` | `/api/range` | Range-scoped contract projection (`?from=YYYY-MM-DD&to=YYYY-MM-DD`). Opens store read-only; sets `X-Encoded-Length` when gzipped. |
+| `api` / `app-server` | `GET` | `/api/range` | Range-scoped contract projection (`?from=YYYY-MM-DD&to=YYYY-MM-DD`). Optional [`view=commits`](CONTRACT.md#range-query) trims the payload. Opens store read-only; sets `X-Encoded-Length` when gzipped. |
 | `api` / `app-server` | `GET` | `/api/activity-daily` | Full-history `activity_daily` aggregate read from emitted `contract.json` (mtime-cached, no DB query). |
 | `api` / `app-server` | `GET` | `/api/capabilities` | Route availability, Live probe (`LIVE_READ_BASE_URL`), and non-secret webhook setup hints. No DB handle; never returns secrets. |
 | `api` / `app-server` | `GET` | `/api/graph-neighborhood` | Bounded canonical-history neighborhood or tracker program scope; see [Graph Neighborhood Query](#graph-neighborhood-query). |
+| `api` / `app-server` | `GET` | `/api/ingest-freshness` | Compare polled GitHub activity with Live ingestion (`ingest-freshness/1`). Optional `max_lag_seconds=1..604800` enables a health verdict. |
 | `api` / `app-server` | `GET` | `/api/stats` | Portable overview (row counts, breakdowns, recent `sync_run` via `?runs=`, default 20, max 200) plus driver-specific `db` (see below). |
 | `api` / `app-server` | `GET` | `/api/review-candidates` | Review-cleanup candidates over full canonical store (`repo`, `pr`, `days`, repeated `actor`, `all_actors`, `limit`). |
 | `api` / `app-server` | `GET` | `/api/actionable` | Open-work buckets over full canonical store (`repo`, `source`, `limit`, `stale_days`, `include_unconfigured`). |
@@ -61,11 +68,22 @@ proxies specific paths to `board` and `live`, and falls through `/api/` to
 | `board` / `app-server` | `GET` | `/api/token-rate-limits` | On-demand GitHub GraphQL rate-limit probe. Metadata-only (no tokens/keys/JWTs); GitHub App bots ordered before PATs. |
 | `board` / `app-server` | `GET` | `/api/commit-files` | On-demand per-file diffstat for one commit (`?source_id&project_path&sha`); see notes below. |
 | `live` (webhook) | `POST` | `/webhooks/<provider>` | Public-ingress webhook target (`:8091`). HMAC-verified over raw bytes; dual-secret rotation. |
-| `live` (reads) | `GET` | `/api/live` | Realtime SSE stream (`:8090`, `proxy_buffering off`, 3600s read timeout). Supports `Last-Event-ID`. |
-| `live` (reads) | `GET` | `/api/live-snapshot` | Initial snapshot of recent `live-event/1` records (`:8090`). |
+| `live` (reads) | `GET` | `/api/live` | Realtime SSE stream (`:8090`, `proxy_buffering off`, 3600s read timeout). Supports `Last-Event-ID` across 2 MiB replay chunks. |
+| `live` (reads) | `GET` | `/api/live-snapshot` | Recent `live-event/1` rows, paged by `before=<next_before>` at the row limit or 8 MiB. |
+| `live` (reads) | `GET` | `/api/live-status` | `live-status/1` reports wired sources, start time, newest stored `received_at`, last accepted and rejected delivery times, rejection status/class and rolling one-hour counts. In-memory counters reset on restart. |
 | `board` / `api` / `app-server` / `live` | `GET` | `/healthz` | Liveness probe returning `200 {ok: true}`. Served on both `live` listeners (`:8090` and `:8091`). |
 
 **Route notes:**
+
+- **Ingestion health** is operational and independent of `contract_version`.
+  Freshness returns Live status, `sync_latest_activity_at`, `live_latest_ingest_at`
+  and `lag_seconds` for receiver sources and allowlisted repositories. Future
+  activity counts at `observed_at` for lag. Raw timestamps and `activity_warnings`
+  (`future_activity`, `invalid_activity_timestamp`) remain diagnostic.
+  A threshold adds `healthy` and `unhealthy_reasons`, with HTTP 503 for
+  `live_unreachable` or `lag_exceeded`. Only the latter can also report
+  `only_rejected_deliveries`. Rejections with a delivery ID can occur before
+  signature verification and cannot independently fail health.
 
 - **`/api/stats` `db` block:** SQLite returns `path`, `size_bytes`,
   `wal_size_bytes`, `page_size`, `page_count`, `schema_version` (`404` before

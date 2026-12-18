@@ -26,7 +26,7 @@ declared outputs.
 | Script | Purpose |
 | --- | --- |
 | `release.sh [--dry-run\|--execute\|--resume\|--verify-only] [--version X.Y.Z]` | Cuts or verifies a GitHub Release (GHCR images + macOS bundles). See [RELEASING.md](../RELEASING.md). |
-| `package-desktop-release.sh [options]` | Builds thin and standalone macOS `.app` bundles, zips them as unsigned release assets, and writes `SHA256SUMS`. |
+| `package-desktop-release.sh [options]` | Packages both unsigned macOS apps and versioned SHA256 sums. Only `aarch64-apple-darwin` is supported, including when detecting the host target. |
 
 ## Demo
 
@@ -34,6 +34,30 @@ declared outputs.
 | --- | --- |
 | `demo/build-demo-contract.sh` | Regenerates `site/demo-contract.json` from public-only `config/sources.demo.json` using a throwaway `data/demo.db`. Needs `GITHUB_TOKEN` and `GITLAB_TOKEN`. |
 | `demo/narrow-landing-window.mjs [contract.json] [days]` | Idempotent post-step that narrows only `item_window.window` on a frozen demo contract to a trailing N-day landing window. |
+| `demo/capture-screenshots.mjs` | Rebuilds the current static UI and captures both themes with an offline, anonymized copy of the checked-in synthetic UI sample. Writes optimized 2× WebPs to `site/screenshots/`. |
+
+### Refresh the screenshot assets
+
+Install workspace dependencies and make `cwebp` (libwebp) available on your
+`PATH`. Then run from the repository root:
+
+```sh
+pnpm exec playwright install chromium --only-shell
+node scripts/demo/capture-screenshots.mjs
+```
+
+The script uses the same static build mode as GitHub Pages. It substitutes the
+synthetic UI sample for the published demo's real-data snapshot and blocks
+external requests. No provider credentials are needed. Inspect the generated
+light and dark images before committing them, especially if the sample changed.
+
+- `site/screenshots/{activity,commits,graph}-{light,dark}.webp` are
+  3024 × 1890 captures (1512 × 945 at 2×). The README and Pages share the
+  Activity hero.
+- `site/screenshots/board-{light,dark}.webp` are 4640 × 2160 (2320 × 1080 at
+  2×) so all five lanes fit.
+- `site/screenshots/work-activity-{light,dark}.webp` are 2800 × 1750
+  (1400 × 875 at 2×) and are the export pair for the Work page.
 
 ## CI
 

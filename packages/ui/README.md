@@ -8,6 +8,11 @@ Browser dependencies and the build step live here; the backend stays buildless.
 
 ## Pages
 
+See the [UI pages reference](../../docs/ui-pages-reference.md) for layout and interactions.
+Truncated rankings expand with **Show all N** and collapse with **Show fewer**.
+In follow mode, selecting another row pins detail. **Pinned · follow latest**
+resumes following. Standalone omits the Live settings group.
+
 Default tab order (customizable per device in Settings): Live (when enabled),
 Commits, Activity, Metrics, Board, Graph, Items, Reviews, Settings.
 
@@ -26,7 +31,7 @@ Commits, Activity, Metrics, Board, Graph, Items, Reviews, Settings.
 
 Board, Graph, Activity, Commits, Items, and Metrics share one URL-backed date
 range (`today`, `yesterday`, `this week`, `last week`, `1w`, `1mo`, `3mo`,
-`6mo`, `1y`). Static contracts serve the emitted window; custom ranges query
+`6mo`, `1y`). New Android clients default to `1w`, other clients to `this week`. Commits requests `view=commits`. Static contracts serve the emitted window; custom ranges query
 `/api/range` (locked to the snapshot when built with
 `VITE_SYMPHONY_BOARD_STATIC`).
 
@@ -36,6 +41,17 @@ Highlight color resolution: browser repo override → `repos[]` color →
 For architecture and API details, see [docs/DESIGN.md](../../docs/DESIGN.md#ui)
 and [docs/runtime-control-reference.md](../../docs/runtime-control-reference.md).
 For manual sync and Live setup, see [docs/running.md](../../docs/running.md).
+
+Docker serves the snapshot and raw `/contract.json.gz` through nginx,
+proxies Live reads to the receiver and sends sync, config, secrets, logs,
+token probes and commit files to the writer. The remaining API paths go to
+the read sidecar. See the [route table](../../docs/runtime-control-reference.md#http-routes) for the secret-validation exception.
+
+Settings shows the root release version and seven-character client commit.
+The build uses `SYMPHONY_BOARD_BUILD_COMMIT` (injected for release images),
+then Git. Missing metadata displays `Unavailable`. **Copy version** includes
+the client surface, version, short commit and backend availability. The
+backend exposes no runtime version. Compare installed builds with release artifacts.
 
 ## Commands
 
@@ -49,7 +65,7 @@ Run from the repository root with `pnpm --filter @symphony-board/ui <script>`:
 | `build:dev` | Build React StrictMode bundle to `dist-dev/` for `smoke:dev`. |
 | `typecheck` | Run `tsc -p tsconfig.json --noEmit`. |
 | `test` | Run pure view-model and preference unit tests (`test/*.test.ts`). |
-| `smoke` | Run headless-Chrome render-smoke against `dist/`. |
+| `smoke` | Run six headless Chrome stages against `dist/`. |
 | `smoke:dev` | Run render-smoke against `dist-dev/` (StrictMode; also run in CI). |
 | `smoke:standalone` | Run render-smoke against `dist-standalone/`. |
 | `preview` | Preview the built `dist/` bundle locally. |
@@ -73,7 +89,15 @@ For `/api/range`, manual sync, and Live testing, run the Docker Compose stack
 
 ## Smoke Test
 
-`render-smoke.mjs` loads the built app in headless Chrome and verifies:
+Production smoke runs these checks in order before the final render stage.
+
+1. `smoke:rank-headers` checks scrolling alignment, scrollbar gutters and long temporary paths. Set `SYMPHONY_BOARD_HEADER_OUT` to retain screenshots and geometry.
+2. `smoke:grouped-who` checks linked identity labels, truncation and row bounds.
+3. `ranking-controls-smoke.mjs` expands rankings beyond 50 rows and collapses them at different widths. Set `SYMPHONY_BOARD_LAYOUT_OUT` for captures from this and the preceding stage.
+4. `commit-churn-smoke.mjs` checks day slots, additions, deletions, partial stats and tooltips.
+5. `commits-columns-smoke.mjs` checks column layout and overlap across widths.
+
+Finally, `render-smoke.mjs` loads the built app in headless Chrome and verifies:
 
 - **All pages & navigation:** every route renders without console errors,
   including deep-link search, focus routing, and configured display colors.

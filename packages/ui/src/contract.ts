@@ -3,7 +3,7 @@
 // accepts (it does not re-validate — producers validate strictly; see
 // docs/CONTRACT.md). Types come from @symphony-board/contract.
 
-import type { ContractEnvelope, ActivityDailyDTO } from "@symphony-board/contract";
+import type { ContractEnvelope, ActivityDailyDTO, RangeViewDTO } from "@symphony-board/contract";
 import type { TimeRange, SyncControlInfo, SyncRunStatus, SyncRunRequest, ConfigControlInfo, ConfigDocument, SecretsInfo, StoreStats, DaemonLogsInfo, TokenRateLimitsInfo, ServerCapabilities, LiveSnapshot, GraphNeighborhoodResponse, GraphFocusScope } from "./model.ts";
 import { GRAPH_FOCUS_MAX_DEPTH } from "./model.ts";
 import { appFetch } from "./runtime.ts";
@@ -562,8 +562,8 @@ export function parseContractWithMetadata(text: string, url = "uploaded contract
   };
 }
 
-export async function fetchRangeContract(range: TimeRange, serverBaseUrl: string | null = loadServerBaseUrl(), opts: ContractLoadOptions = {}): Promise<ContractEnvelope> {
-  return (await fetchRangeContractWithMetadata(range, serverBaseUrl, opts)).env;
+export async function fetchRangeContract(range: TimeRange, serverBaseUrl: string | null = loadServerBaseUrl(), opts: ContractLoadOptions = {}, view?: RangeViewDTO): Promise<ContractEnvelope> {
+  return (await fetchRangeContractWithMetadata(range, serverBaseUrl, opts, view)).env;
 }
 
 // The metadata-carrying range fetch. A mobile client whose board-scope is a time
@@ -571,8 +571,12 @@ export async function fetchRangeContract(range: TimeRange, serverBaseUrl: string
 // needs the same LoadedContract shape (env + load metadata for Diagnostics) the
 // full loader returns. Reuses the same resilient loader (timeouts/retries), so
 // the Android per-attempt ceiling applies here too.
-export async function fetchRangeContractWithMetadata(range: TimeRange, serverBaseUrl: string | null = loadServerBaseUrl(), opts: ContractLoadOptions = {}): Promise<LoadedContract> {
+//
+// `view` opts into a slimmer server projection (see RangeViewDTO). Omitted, the
+// request is byte-identical to what older clients send.
+export async function fetchRangeContractWithMetadata(range: TimeRange, serverBaseUrl: string | null = loadServerBaseUrl(), opts: ContractLoadOptions = {}, view?: RangeViewDTO): Promise<LoadedContract> {
   const params = new URLSearchParams({ from: range.from, to: range.to });
+  if (view) params.set("view", view);
   return fetchContractWithMetadata(`./api/range?${params.toString()}`, serverBaseUrl, currentClientKind(), opts);
 }
 
@@ -1089,18 +1093,18 @@ export interface LiveSnapshotFetchResult {
   transientFailure: boolean;
 }
 
-// Snapshot GET that seeds the Live page and the Tauri polling fallback, returning
-// the snapshot AND why it failed. The browser path streams via EventSource against
+// One snapshot page (see fetchLiveSnapshotResult). The browser path streams via EventSource against
 // ./api/live directly (it cannot go through appFetch); only the snapshot uses this
 // client. The per-attempt timeout is the key cold-start fix: an unbounded request
 // hung for ~a minute on a cold link and left the Live page stuck on "Connecting…";
 // now it aborts and (for the patient one-shot probe) retries on a transient
 // failure instead of stranding.
-export async function fetchLiveSnapshotResult(
-  serverBaseUrl: string | null = loadServerBaseUrl(),
-  limit?: number,
-  sinceSeq?: number,
-  opts: LiveSnapshotFetchOptions = {},
+async function fetchLiveSnapshotPage(
+  serverBaseUrl: string | null,
+  limit: number | undefined,
+  sinceSeq: number | undefined,
+  beforeSeq: number | undefined,
+  opts: LiveSnapshotFetchOptions,
 ): Promise<LiveSnapshotFetchResult> {
   const requestTimeoutMs = opts.requestTimeoutMs ?? liveSnapshotRequestTimeoutMs(currentClientKind());
   const connectTimeoutMs = opts.connectTimeoutMs ?? LIVE_SNAPSHOT_CONNECT_TIMEOUT_MS;
@@ -1115,6 +1119,9 @@ export async function fetchLiveSnapshotResult(
   if (typeof sinceSeq === "number" && Number.isFinite(sinceSeq) && sinceSeq >= 0) {
     params.set("since", String(Math.trunc(sinceSeq)));
   }
+  if (typeof beforeSeq === "number" && Number.isFinite(beforeSeq) && beforeSeq >= 0) {
+    params.set("before", String(Math.trunc(beforeSeq)));
+  }
   const query = params.toString();
   const path = query ? `./api/live-snapshot?${query}` : "./api/live-snapshot";
   const target = resolveEndpoint(path, serverBaseUrl);
@@ -1125,6 +1132,42 @@ export async function fetchLiveSnapshotResult(
     if (opts.signal?.aborted || !transient || attempt >= retries) return { snapshot: null, transientFailure: transient };
     await sleep(Math.min(retryBaseDelayMs * 2 ** attempt, LIVE_SNAPSHOT_RETRY_MAX_MS));
   }
+}
+
+// Snapshot GET that seeds the Live page and the Tauri polling fallback, returning
+// the snapshot AND why it failed. The receiver caps a page by bytes as well as
+// rows, so a page can be `truncated` (with `next_before`, the oldest seq it
+// carried) while newer-than-`sinceSeq` or newest rows remain. The cursor the
+// caller advances to is this snapshot's `max_seq`, so older pages are folded in
+// HERE, under the original `sinceSeq`, until the requested `limit` rows are
+// gathered or the receiver reports the range complete; a page failure fails the
+// whole fetch so the caller's cursor stays put and the next poll retries the
+// same range. Without a `limit` a single page is returned (nothing to fill).
+export async function fetchLiveSnapshotResult(
+  serverBaseUrl: string | null = loadServerBaseUrl(),
+  limit?: number,
+  sinceSeq?: number,
+  opts: LiveSnapshotFetchOptions = {},
+): Promise<LiveSnapshotFetchResult> {
+  const first = await fetchLiveSnapshotPage(serverBaseUrl, limit, sinceSeq, undefined, opts);
+  const head = first.snapshot;
+  if (head === null || typeof limit !== "number" || !(limit > 0)) return first;
+  const events = [...head.events];
+  let page = head;
+  while (page.truncated === true && typeof page.next_before === "number" && events.length < limit) {
+    const before = page.next_before;
+    const next = await fetchLiveSnapshotPage(serverBaseUrl, limit - events.length, sinceSeq, before, opts);
+    if (next.snapshot === null) return next;
+    page = next.snapshot;
+    // Pages are disjoint newest-first slices; a receiver that does not move the
+    // cursor backwards would loop forever, so treat it as the end of the range.
+    if (page.events.length === 0 || page.events.some((ev) => ev.seq >= before)) break;
+    events.push(...page.events);
+  }
+  return {
+    snapshot: { ...head, events, truncated: page.truncated, next_before: page.next_before },
+    transientFailure: false,
+  };
 }
 
 // Snapshot-or-null convenience wrapper for callers that don't need the failure

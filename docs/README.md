@@ -9,7 +9,8 @@ Entrypoint for `symphony-board` documentation. Start with the root [README](../R
 | Configure sources, run syncs, deploy Docker, or enable Live | [Running Symphony Board](running.md) |
 | Inspect HTTP routes, control-plane flags, and sync cadence | [Runtime and control API reference](runtime-control-reference.md) |
 | Understand architecture, identity, and writer boundaries | [Design](DESIGN.md) |
-| Read the emitted JSON contract schema and version history | [Contract](CONTRACT.md) |
+| Look up what each UI page (Live, Board, Graph, Activity, Items, Commits, Reviews, Metrics, Settings) shows and how it behaves | [UI pages reference](ui-pages-reference.md) |
+| Read the emitted contract, version history and compatibility rules | [Contract](CONTRACT.md); field-level detail for [activities](contract-activities-reference.md) and [repo metrics](contract-repo-metrics-reference.md) |
 | Set up a dev environment, run checks, or change a subsystem | [DEVELOPMENT.md](../DEVELOPMENT.md) |
 | Cut releases and verify published artifacts | [RELEASING.md](../RELEASING.md) |
 | Browse repository helper and CI scripts | [scripts/README.md](../scripts/README.md) |

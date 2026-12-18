@@ -4,12 +4,20 @@
 [![Coverage](https://raw.githubusercontent.com/sympoies/symphony-board/coverage-badge/badges/coverage.svg)](https://github.com/sympoies/symphony-board/actions/workflows/ci.yml)
 [![Live demo](https://img.shields.io/badge/demo-live-82aaff)](https://sympoies.github.io/symphony-board/)
 
-[![Activity view with public demo data](docs/assets/readme-activity.png)](https://sympoies.github.io/symphony-board/demo/)
+<a href="https://sympoies.github.io/symphony-board/demo/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/screenshots/activity-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="site/screenshots/activity-light.webp" />
+    <img src="site/screenshots/activity-light.webp" alt="Symphony Board Activity with a cross-provider event feed, daily chart, and source and author rankings." width="1512" />
+  </picture>
+</a>
+
+*The Activity view shows events and their source and author breakdowns. Screenshot data is fictional.*
 
 Read-only cross-provider workflow board for GitHub and GitLab. `symphony-board`
 syncs issues, pull/merge requests, reviews, commits, activity, and typed
 relationships into a canonical store (SQLite by default, Postgres optional),
-emits a versioned JSON contract (`4.10.0`), and serves a web UI over it.
+emits a versioned JSON contract (`4.11.0`), and serves a web UI over it.
 
 The UI never writes back to providers. The consumer surface is the contract plus
 UI, not the database schema.
@@ -49,8 +57,10 @@ Key capabilities:
 - **Relationship tracking:** `closes` edges carry a derived lifecycle
   (`declared`, `fulfilled`, `broken`); program trackers emit `parent` and
   `blocks` edges.
-- **Web UI:** Commits, Activity, Metrics, Board, Graph, Items, Reviews, and
-  Settings pages, plus an opt-in Live page streamed from webhooks.
+- **Web UI:** Activity and Commits pair feeds with detail panes and range summaries.
+  Board highlights trackers, open work and follow-ups. Graph shows program
+  dependencies. Metrics, Items and Reviews cover repository analytics, work
+  items and review threads. Settings controls the optional Live webhook feed.
 - **Deployment options:** Docker Compose (SQLite at `:8080`, Postgres at
   `:18080`), thin macOS and Android apps, and a standalone macOS app that
   bundles the backend.
@@ -106,7 +116,7 @@ step.
 
 ## Contract
 
-Current emitted version: `4.10.0` (major v4). Producers validate strictly before
+Current emitted version: `4.11.0` (major v4). Producers validate strictly before
 emitting; consumers branch on the major version and ignore unknown fields within
 a major. See [docs/CONTRACT.md](docs/CONTRACT.md) for the schema, semantics, and
 version history, and [packages/contract](packages/contract) for the DTO package.

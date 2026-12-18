@@ -2,7 +2,7 @@
 
 The contract is Layer 3: the serialized JSON projection consumed by the UI and external readers. It is derived from the canonical store (SQLite or Postgres) whenever `emit` or `/api/range` runs — never the database schema or stored truth.
 
-Current emitted version: `4.10.0`. The UI supports contract major `4` and warns on any other major. Consumers must check the envelope's `contract_version`, not the private metadata version in `packages/contract/package.json`.
+Current emitted version: `4.11.0`. The UI supports contract major `4` and warns on any other major. Consumers must check the envelope's `contract_version`, not the private metadata version in `packages/contract/package.json`.
 
 | File | Role |
 | --- | --- |
@@ -13,11 +13,11 @@ Current emitted version: `4.10.0`. The UI supports contract major `4` and warns 
 
 ## Envelope
 
-Skeletal top-level structure (`additionalProperties: false` in the schema):
+Skeletal top-level fields (`sync_run` and `range_query` occur in separate responses) (`additionalProperties: false` in the schema):
 
 ```jsonc
 {
-  "contract_version": "4.10.0",
+  "contract_version": "4.11.0",
   "generated_at": "2026-06-08T00:00:00.000Z",
   "generator": "symphony-board/<app-version>",
   "timezone": "UTC",
@@ -169,6 +169,8 @@ Schema-required fields: `type`, `from`, `to`.
 
 ## Activities
 
+See the [activities reference](contract-activities-reference.md) for provider mappings, review threads and actor identity.
+
 `activities[]` is a newest-first feed of events (separate from current item state). Static `contract.json` windows `activities[]` to the **trailing 30 days** anchored to `generated_at` (since `4.0.0`); use `activity_daily` for trailing-12-month history or `GET /api/range` for wider raw spans. Row identity is the composite `source_id|external_id` (`id` and `summary` were removed in `4.0.0`).
 
 Schema-required fields: `source_id`, `external_id`, `kind`, `action`, `occurred_at`.
@@ -252,6 +254,8 @@ Shape: `{ identities: Array<{ name: string, actors: string[], bot: boolean }> }`
 
 ## Commit File Stats
 
+[Field examples and limits](contract-activities-reference.md#commit-file-stats)
+
 `commit_file_stats` (`4.9.0+`) is an optional per-repository aggregate of the files and directories changed most by **non-merge** commits in the emitted `activities[]` (trailing 30 days on static emit, requested span on `/api/range`). Merge commits are excluded to avoid double-counting against the first parent. Only paths and line counts are aggregated; patch text is never stored.
 
 - **Envelope shape**: `{ repos: RepoCommitFileStatsDTO[] }`, one entry per repo with at least one non-merge commit in the window, sorted by `(source_id, project_path)`.
@@ -266,11 +270,13 @@ Shape: `{ identities: Array<{ name: string, actors: string[], bot: boolean }> }`
 
 ## Activity Daily
 
+[Daily buckets and read endpoint](contract-activities-reference.md#activity-daily)
+
 `activity_daily` (`ActivityDailyDTO`, `4.0.0+`) provides sparse per-day, per-kind activity counts so the trailing-12-month Activity Overview renders without fetching unbounded raw `activities[]`.
 
 - **Scope difference**:
   - Static `contract.json` buckets the **full canonical activity history** for configured repos (`total` matches that full count).
-  - `GET /api/range` buckets **only the in-range `activities[]`** carried by that response (`total` matches that windowed set).
+  - `GET /api/range` buckets all in-range activities, including non-commit events when `view=commits`.
 - **Fields**: `timezone` (matches envelope), `from` / `to` (`YYYY-MM-DD`; `to` is `generated_at`'s local calendar day, `from` is the earliest active day or `to` when empty), `total` (sum of all bucket counts), `by_kind` (open count map matching sum of `days[].by_kind`), and `days[]` (ascending, sparse — zero-count days omitted; each `{ date, count, by_kind }`). Align trailing-window rendering to `to` / `generated_at`, not the viewer's wall clock.
 
 ### `GET /api/activity-daily`
@@ -324,7 +330,14 @@ Counts for `edge_endpoint_items` and `activity_target_items` are per reason when
 
 `GET /api/range` returns the same `ContractEnvelope` shape with `range_query` set to `{ kind: "time_range", timezone, from, to }` (inclusive UTC timestamps expanded at `timezone`'s day boundaries). Static `emit` **never** emits `range_query`. The handler validates the query and opens the configured canonical store read-only.
 
-Deltas relative to static `emit`:
+The Commits page adds `&view=commits` to the date query (`4.11.0`). The response
+sets `range_query.view` to `"commits"`, keeps only commit activities and the
+items named by their `details.change_request.ref` without `body`, and returns
+empty `edges[]` and `review_threads[]`. Window metadata, item reasons and
+all summaries (including `activity_daily`) still describe the complete
+projection. Unknown views return HTTP 400.
+
+Omit `view` for the full range. Differences from static `emit`:
 
 - **Primary items**: filtered by `updated_at` in the closed `[from, to]` interval. Note: `item_window.window` is still emitted as `{ kind: "active_since", basis: "item_updated_at", since: range.from, days: null, edge_filter: null }`; read the upper bound from `range_query.to`.
 - **Edges**: included when touching a primary item or when a tracked endpoint was updated inside `[from, to]`, plus pinned tracker edges.
@@ -344,6 +357,8 @@ Deltas relative to static `emit`:
 
 ## Repo Metrics
 
+[Metric definitions and scoring](contract-repo-metrics-reference.md)
+
 `repo_metrics[]` (`2.2.0+`) provides window-scoped per-repository analytics keyed by `(source_id, project_path)`. Do not treat it as full inventory (use `repo_stats[]`).
 
 | Field | Required | Notes |
@@ -361,7 +376,7 @@ Deltas relative to static `emit`:
 - **`activity_score`** (unweighted sum, `number >= 0`; `items_active` and `pushes` excluded; treat as an opaque sortable signal):
   `commits + max(0, items_opened - change_requests_opened) + change_requests_opened + change_requests_merged + comments + reviews + approvals`.
 - **`reviews` vs `approvals`**: activity-event counts, not current `review_state` counts. On GitHub `approvals <= reviews`; on GitLab every review event is an approval so `approvals == reviews`. Compare `approvals` across providers.
-- **Coverage badge** (derived client-side from `data_quality` against `window`): `no activity` (`!activity_available`), `idle` (`last_activity_at` before `window.from`), `partial` (`observed_since` inside `window`), else `active`.
+- **Coverage badge** (derived client-side from `data_quality` against `window`): `no data` (`!activity_available`), `idle` (`last_activity_at` before `window.from`), `partial` (`observed_since` inside `window`), else `active`.
 
 ### Actor Identity
 
@@ -447,6 +462,7 @@ pnpm run validate --in data/contract.json
 
 | Version | Kind | Summary |
 | --- | --- | --- |
+| `4.11.0` | minor | Added optional `range_query.view` for the [Commits projection](#range-query). |
 | `4.10.0` | minor | Added optional top-level `sync_run` checkpoint coverage for per-source publication. |
 | `4.9.1` | patch | Filled `target_ref` / `title` on comment rows; `/api/range` includes the target of any in-range activity as `activity_target`. |
 | `4.9.0` | minor | Added optional top-level `commit_file_stats` per-repo changed file/directory aggregates. |

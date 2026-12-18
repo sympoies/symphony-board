@@ -110,7 +110,7 @@ Both stacks run the same four services:
   writer-owned control routes (plus `GET /api/logs` when
   `LOG_CONTROL_ENABLED=1`, enabled in both compose files).
 - **`api`** — read-only sidecar serving `/api/range`, `/api/activity-daily`,
-  `/api/stats`, `/api/capabilities`, `/api/graph-neighborhood`,
+  `/api/stats`, `/api/ingest-freshness`, `/api/capabilities`, `/api/graph-neighborhood`,
   `/api/review-candidates`, and `/api/actionable`.
 - **`live`** — least-privilege webhook receiver with its own `live.db` (no
   canonical store, provider tokens, or source config).

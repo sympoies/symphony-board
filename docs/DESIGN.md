@@ -2,7 +2,7 @@
 
 `symphony-board` aggregates issues and pull/merge requests from GitHub and
 GitLab into a local canonical store (SQLite by default, Postgres by opt-in),
-emits a versioned JSON contract (`4.10.0`), and serves a UI that is read-only
+emits a versioned JSON contract (`4.11.0`), and serves a UI that is read-only
 toward providers. Writer-owned control planes handle local sync triggers and
 config editing.
 
@@ -155,10 +155,16 @@ errors cause incomplete runs).
 
 **Sync fetch resilience:**
 
-- GitHub reads get a bounded retry budget on network rejections and HTTP
-  502/503/504: two retries at 250 ms and 500 ms (three attempts total) on the
-  failed request only. Exhaustion makes the source partial while keeping sibling
-  records.
+- GitHub retries network failures, HTTP 502/503/504 and non-JSON GraphQL
+  successes within three attempts per request. Delays default to 2 and 6 s
+  (`SYNC_TRANSIENT_RETRY_DELAYS_MS` can change the delays). On persistent
+  gateway or non-JSON errors a full issue or PR sweep retries the same cursor
+  once at half size and keeps that size for the repo. The cap stays at 4,000
+  records per connection. Remaining pages or exhausted retries mean partial
+  coverage. Auth, rate limits and client timeouts never trigger resizing.
+- GitLab retries per-item GraphQL `Timeout on validation of query` errors
+  with the same delays. Exhaustion preserves the item and marks the source
+  partial so unknown notes cannot retire edges.
 - GitHub PR discovery splits by mode: full sweeps read the rich paginated PR
   connection; incremental sweeps page identity, number, and `updatedAt` down to
   the stored watermark, then resolve rich payloads only for fresh PRs. A failed
@@ -187,7 +193,7 @@ The versioned contract is defined by `packages/contract/contract.schema.json`
 `src/contract/version.ts` (`CONTRACT_VERSION`), and `src/contract/validate.ts`
 (strict producer validator).
 
-- Current major: **v4**. Current emitted version: **`4.10.0`**.
+- Current major: **v4**. Current emitted version: **`4.11.0`**.
 - Semver rules: patch = clarification only; minor = additive optional/nullable
   fields; major = breaking shape or semantics. Consumers branch on major and
   ignore unknown fields within a major.
@@ -195,6 +201,8 @@ The versioned contract is defined by `packages/contract/contract.schema.json`
   [CONTRACT.md](CONTRACT.md).
 
 ## UI
+
+See the [UI pages reference](ui-pages-reference.md) for per-page behavior.
 
 The UI (`packages/ui`) is a read-only React/Vite consumer supporting contract
 major v4 (warning on mismatch). It never imports `src/db`, `src/sources`, or
@@ -242,11 +250,11 @@ Key UI invariants:
   locally; the daemon keeps syncing all configured sources.
 - **Selected range is the download:** The shared date-range picker drives the
   primary contract fetch. The UI fetches `/api/range` for the active window
-  (default preset `this week` from Sunday in the contract's `timezone`) and uses
+  (default `1w` on Android, otherwise `this week` from Sunday in the contract's `timezone`) and uses
   the static pre-gzipped `./contract.json` as a fast-path only when the selected
   range matches the emitted trailing 90-day window. The range picker has a
   device ceiling of **1 year** on desktop/web and **30 days** on Android (no
-  unbounded "all history"). Per-server cold-start caching keys by loaded range;
+  unbounded "all history"). Per-server cold-start caching distinguishes the full range and the slim Commits view;
   `X-Encoded-Length` preserves compressed transfer size for Diagnostics. Wide
   context (`aggregates`, `repo_stats`, `sources`) stays on `/api/range`, and
   trailing 12-month rhythm reads `/api/activity-daily`.
@@ -345,9 +353,18 @@ best-effort freshness; periodic sync remains the system of record.
     Verified via constant-time HMAC over raw bytes with dual-secret rotation
     (`WEBHOOK_GITHUB_SECRET` / `_PREVIOUS`), request/header timeouts, and a
     connection cap. Serves no read routes.
-  - *Reads listener* (compose-network only): serves `GET /api/live` (SSE) and
-    `GET /api/live-snapshot` plus `GET /healthz`, proxied by `web` with
-    buffering disabled. Slow SSE subscribers past a buffer cap are evicted.
+  - *Reads listener* (compose-network only): serves internal `/healthz` and
+    proxied `/api/live` (SSE), `/api/live-snapshot` and `/api/live-status`.
+    Slow SSE subscribers past a buffer cap are evicted.
+- **Read limits:** Snapshot pages stop at the row limit or 8 MiB of stored
+  data (at least one available row). The UI follows `truncated` pages newest
+  first with `before=<next_before>` (oldest sequence), keeping `since` fixed
+  until all pages succeed before advancing to `max_seq`. SSE resumes exceeding
+  2 MiB within the row limit send an ordered prefix and close. EventSource
+  reconnects with `Last-Event-ID` for the rest.
+- **Ingestion health:** The read API compares Live status with polled activity
+  through [ingest freshness](runtime-control-reference.md#http-routes).
+  Quiet periods alone do not imply a stalled receiver.
 - **Least-privilege receiver:** Holds only `live.db` and the webhook secret (via
   env interpolation, not the repo `.env` file). It has no canonical DB handle,
   no provider token, no config mount, and runs with a read-only rootfs, dropped

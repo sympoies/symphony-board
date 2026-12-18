@@ -1784,6 +1784,16 @@ a.rf-node-title:hover { color: var(--accent); }
   .activity-layout { grid-template-columns: minmax(0, 720px); }
   .commits-split { grid-template-columns: minmax(0, 1fr); justify-content: start; }
 }
+/* Wherever the overview and the rail share a column -- stacked under the list
+   below the split floor, or one above the other beside it until the third
+   column at 1280px -- neither may stick: each sticks within its own grid area,
+   so the rail slid up over the overview as the page scrolled. They scroll with
+   the page, in their own bands. From the third column on each has a column to
+   itself and the sticky offset is what keeps it in view. */
+@media (max-width: 1279px) {
+  .commits-split > .commits-context,
+  .commits-split > .commits-rail { position: static; }
+}
 /* Between the split floor and the third-column tier, Commits keeps the two-pane
    shape it has always had here: the list at its reading measure, and the
    supporting column beside it — now holding the overview above the rail rather
@@ -2031,7 +2041,13 @@ a.rf-node-title:hover { color: var(--accent); }
     overflow-y: auto;
     scrollbar-gutter: stable;
   }
-  .commits-rail[data-panes="wide"] > .pane-fill > .rank-head { padding-right: var(--scrollbar-size); }
+  /* Match the scrolling chart's browser-resolved gutter. Fixed padding drifts
+     when thin scrollbars overlay the content instead of reserving space. */
+  .commits-rail[data-panes="wide"] > .pane-fill > .rank-head {
+    overflow: hidden;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+  }
   .commits-split > .commits-rail[data-panes="wide"] .live-rank-plot {
     flex: none;
     grid-auto-rows: 28px;
@@ -5818,6 +5834,14 @@ span.live-avatar { cursor: default; }
    marker as a lane's "Closed (N)" fold, at the list's own left edge. */
 .rank-more { align-self: start; margin-top: 4px; padding: 3px 6px; border: none; border-radius: 4px; background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; }
 .rank-more:hover, .rank-more:focus-visible { color: var(--text); background: var(--hover-soft); }
+/* Expanded bar charts keep their minimum column widths inside a scroller.
+   Table rankings retain their existing pane scrolling at wider tiers. */
+.live-rank-chart:has(+ .rank-more[aria-expanded="true"]) { overflow: auto; }
+/* Actor lists with a disclosure must leave room for both names and control,
+   including the compact Metrics cards. */
+.repo-actors:has(> .rank-more) { max-height: none; overflow: visible; }
+.repo-actors > .rank-more { flex-basis: 100%; text-align: left; }
+
 .rail-rank-chart { height: 104px; }
 
 /* Per-day / per-hour strips. Bars share the rank chart's --rank-h contract so the
@@ -6090,6 +6114,23 @@ span.live-avatar { cursor: default; }
 .stack-plot > .rail-days-axis { grid-column: 2; gap: 0; }
 
 /* Lines changed: one scale, additions above the zero line and deletions below. */
+/* The stack tier anchors tooltips to the whole plot with static day columns.
+   Keep a separate containing block for each day's absolute bars. */
+/* The tooltip belongs to its day's stacking context, even when positioned
+   against the plot. Lift the hovered day above later sibling bars. */
+.churn-col:hover { z-index: 2; }
+.churn-bars { position: relative; display: block; height: 100%; }
+.churn-partial {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 5px;
+  height: 5px;
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+  background: var(--bg);
+}
 .churn-plot { --plot-h: clamp(88px, 7vh, 120px); --plot-pad: 0px; }
 .churn-plot .stack-yaxis > span:nth-child(1) { transform: none; }
 .churn-plot .stack-yaxis > span:nth-child(3) { transform: translateY(-100%); }
@@ -6601,10 +6642,77 @@ a.pane-row-cr:hover { text-decoration: none; }
 /* Only when the tip adds something: the row measures that on hover or focus
    (RankChart's armNameTip) -- the name is cut or shortened, or the row toggles
    a filter. A tip that repeated a name in full view was noise. */
-.live-rank-item[data-name-tip="show"]:hover .rank-name-tip,
+/* Keyboard focus takes precedence within the rank plot. A tap can leave
+   :hover on an unfocused row even when the browser reports hover support. */
+@media (hover: hover) {
+  .live-rank-plot:not(:has(:focus-visible)) .live-rank-item[data-name-tip="show"]:hover .rank-name-tip {
+    opacity: 1;
+    visibility: visible;
+  }
+}
 .live-rank-item[data-name-tip="show"]:focus-within .rank-name-tip {
   opacity: 1;
   visibility: visible;
+}
+/* Phone rank labels sit under narrow vertical bars. A long token can wrap in
+   that footer while still reporting no horizontal overflow, so RankChart never
+   arms its full-name tip. Keep the label on one ellipsized line; the absolutely
+   positioned tip wraps without changing the chart row or its sibling cells. */
+@media (max-width: 760px) {
+  .commits-rail .live-rank-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .commits-rail .live-rank-footer {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    min-width: 0;
+    width: auto;
+    height: var(--rank-footer-h);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .commits-rail .live-rank-name {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    overflow-wrap: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .commits-rail .live-rank-footer > .rank-entity-menu {
+    display: block;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+  .commits-rail .live-rank-footer > .rank-entity-menu > .live-rank-name {
+    display: block;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .commits-rail .rank-name-tip {
+    max-width: min(220px, calc(100vw - 24px));
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
+  /* The production tip contains the same rank-name element as the footer.
+     Override its phone ellipsis rules inside the tip so the full value wraps
+     there while the footer stays clipped to one line. */
+  .commits-rail .rank-name-tip .live-rank-name {
+    display: block;
+    max-width: 100%;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .rank-name-tip { transition: none; }
@@ -6677,6 +6785,20 @@ a.pane-row-cr:hover { text-decoration: none; }
 .live-rank-item:has(> .rank-filter-hit:hover) .live-rank-bar { background: var(--link); }
 .rank-entity-menu { position: relative; min-width: 0; }
 .rank-entity-menu > summary { cursor: pointer; }
+/* A linked actor's block-level avatar/name must share the disclosure's line.
+   Native list-item markers otherwise take a line above that block, making the
+   footer taller than its rank row and pushing names AND facts into the next row. */
+.commits-rail[data-panes] .live-rank-footer > .rank-entity-menu > summary.rank-actor-link {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  list-style: none;
+  white-space: nowrap;
+}
+.commits-rail[data-panes] .live-rank-footer > .rank-entity-menu > summary.rank-actor-link::-webkit-details-marker { display: none; }
+.commits-rail[data-panes] .live-rank-footer > .rank-entity-menu > summary.rank-actor-link::before { content: "▶"; flex: none; font-size: 9px; }
+.commits-rail[data-panes] .live-rank-footer > .rank-entity-menu[open] > summary.rank-actor-link::before { content: "▼"; }
 .rank-entity-destinations { position: absolute; inset-inline-start: 0; top: 100%; z-index: 20; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; width: max-content; max-width: min(320px, calc(100vw - 16px), var(--viewport-menu-max-width, 320px)); transform: translateX(var(--viewport-menu-shift, 0px)); }
 .rank-entity-destinations .external-link { display: block; white-space: normal; overflow-wrap: anywhere; padding: 4px; }
 /* The name tip clips its summary, but an opened destination menu must escape. */

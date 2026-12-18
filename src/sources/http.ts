@@ -12,7 +12,22 @@ import { log } from "../log.ts";
 export const DEFAULT_FETCH_TIMEOUT_MS = Math.max(1000, Number(process.env.SYNC_FETCH_TIMEOUT_MS) || 30000);
 
 const GITHUB_TRANSIENT_RESPONSE_STATUSES = new Set([502, 503, 504]);
-const GITHUB_TRANSIENT_RETRY_DELAYS_MS = [250, 500] as const;
+// Backoff between retries of a transient provider response. GitHub's gateway
+// errors and truncated bodies, and GitLab's query-validation timeouts, come from
+// a query that timed out server-side, so an immediate retry usually fails the
+// same way; wait seconds, not milliseconds.
+// SYNC_TRANSIENT_RETRY_DELAYS_MS (comma-separated ms) overrides the delays, e.g.
+// in tests; it never adds retries beyond the default count.
+export const DEFAULT_TRANSIENT_RETRY_DELAYS_MS: readonly number[] = [2000, 6000];
+
+export function transientRetryDelaysMs(): readonly number[] {
+  const raw = process.env.SYNC_TRANSIENT_RETRY_DELAYS_MS;
+  if (!raw) return DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
+  const parsed = raw.split(",").map((part) => Number(part.trim()));
+  return parsed.length > 0 && parsed.every((ms) => Number.isInteger(ms) && ms >= 0)
+    ? parsed.slice(0, DEFAULT_TRANSIENT_RETRY_DELAYS_MS.length)
+    : DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
+}
 
 export interface AuthToken {
   env: string;
@@ -537,6 +552,16 @@ export function allTokensCooledDownError(
   );
 }
 
+// Wall-clock time (epoch ms) of the latest successful (2xx) provider response.
+// The sync daemon turns it into its progress heartbeat (src/sync-heartbeat.ts).
+// Error responses do not count: a run whose every request fails (a rejected
+// token, a gateway outage) is not progressing and must not look healthy.
+let lastProviderResponseAtMs = 0;
+
+export function lastProviderResponseAt(): number {
+  return lastProviderResponseAtMs;
+}
+
 export async function fetchWithTimeout(
   input: string | URL,
   init: RequestInit,
@@ -545,13 +570,20 @@ export async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(input, { ...init, signal: controller.signal });
+    const response = await fetch(input, { ...init, signal: controller.signal });
+    if (response.ok) lastProviderResponseAtMs = Date.now();
+    return response;
   } catch (err) {
     if (controller.signal.aborted) throw new Error(`request to ${String(input)} timed out after ${timeoutMs}ms`);
     throw err;
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Retries spent on one logical GitHub request, across every transient class.
+export interface TransientRetryBudget {
+  used: number;
 }
 
 export async function fetchWithTransientResponseRetry(
@@ -561,12 +593,16 @@ export async function fetchWithTransientResponseRetry(
   provider: string,
   requestLabel: string,
   onRequest?: () => void,
+  budget: TransientRetryBudget = { used: 0 },
 ): Promise<Response> {
   // Read requests share one bounded budget for gateway responses and Node's
   // network-level fetch rejection. Timeouts and other errors still fail fast.
-  for (let retry = 0; ; retry++) {
+  // A caller that also retries other transient classes passes its own budget.
+  const delays = transientRetryDelaysMs();
+  for (;;) {
     onRequest?.();
-    const delayMs = GITHUB_TRANSIENT_RETRY_DELAYS_MS[retry];
+    const retry = budget.used;
+    const delayMs = delays[retry];
     let response: Response;
     try {
       response = await fetchWithTimeout(input, init, timeoutMs);
@@ -576,8 +612,9 @@ export async function fetchWithTransientResponseRetry(
       }
       log.warn(
         `[source] ${requestLabel} transport failure; retrying in ${delayMs}ms ` +
-        `(${retry + 2}/${GITHUB_TRANSIENT_RETRY_DELAYS_MS.length + 1})`,
+        `(${retry + 2}/${delays.length + 1})`,
       );
+      budget.used++;
       await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
       continue;
     }
@@ -597,8 +634,9 @@ export async function fetchWithTransientResponseRetry(
     }
     log.warn(
       `[source] ${requestLabel} HTTP ${response.status}; retrying in ${delayMs}ms ` +
-      `(${retry + 2}/${GITHUB_TRANSIENT_RETRY_DELAYS_MS.length + 1})`,
+      `(${retry + 2}/${delays.length + 1})`,
     );
+    budget.used++;
     await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
   }
 }

@@ -2,7 +2,7 @@
 
 Layer 3 of `symphony-board`: the versioned JSON contract shared by the UI and external consumers without importing backend store or provider modules.
 
-Current emitted version: `4.10.0`. The private `package.json` version is workspace metadata; runtime compatibility is governed by the envelope's `contract_version`.
+Current emitted version: `4.11.0`. The private `package.json` version is workspace metadata; runtime compatibility is governed by the envelope's `contract_version`.
 
 ## Contents & Exports
 
@@ -42,7 +42,7 @@ Major-version overview:
 - **v1:** Full live `items[]` and `edges[]`, plus optional display colors (`repos[]`), `activities[]`, and `aggregates[]`.
 - **v2:** Windowed `items[]` and `edges[]`; added `item_window`, `repo_stats[]`, `range_query`, `repo_metrics[]`, and canonical actor identity.
 - **v3:** Removed `repo_metrics[].data_quality.truncated`; added `timezone`, `repo_url`, `profile_url`, `items[].review_threads`, and sub-day metric buckets.
-- **v4 (current, `4.10.0`):** Windowed static `activities[]` to 30 days and dropped activity `id`/`summary`; added `activity_daily`, `review_threads[]`, `actor_directory`, `commit_file_stats`, `items[].body`/`comments`, program tracker pins, config-gated projection, and `sync_run` checkpoints.
+- **v4 (current, `4.11.0`):** Windowed static `activities[]` to 30 days and dropped activity `id`/`summary`; added `activity_daily`, `review_threads[]`, `actor_directory`, `commit_file_stats`, `items[].body`/`comments`, program tracker pins, config-gated projection, `sync_run` checkpoints, and the optional `range_query.view` for Commits.
 
 ## Changing the Contract
 

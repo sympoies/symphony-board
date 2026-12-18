@@ -140,6 +140,8 @@ let contractRequestCount = 0;
 // static ./contract.json is only the default-90d / static-deploy fast-path), so
 // the refresh assertion below counts range requests, not contract.json hits.
 let rangeRequestCount = 0;
+// Every /api/range URL, in order, so a check can see which projection a page asked for.
+const rangeRequestLog = [];
 // The Commits rail per-file breakdown (see the /api/commit-files stub below).
 let commitFilesRequestCount = 0;
 let commitFilesLastRequestedSha = "";
@@ -723,13 +725,19 @@ function rangeProjection(rawBody, reqUrl) {
     });
   const edgeEndpointItems = items.filter((item) => item.window_reasons.includes("edge_endpoint") && !item.window_reasons.includes("primary")).length;
   const activityTargetItems = items.filter((item) => item.window_reasons.includes("activity_target") && !item.window_reasons.includes("primary")).length;
+  // The producer's opt-in `view=commits` projection (contract 4.11.0): commit
+  // rows and the change requests they name, no other kinds, edges, or threads.
+  const commitsView = url.searchParams.get("view") === "commits";
+  const commitRows = rangedActivities.filter((activity) => activity.kind === "commit");
+  const commitChangeRequestRefs = new Set(commitRows.map((activity) => activity.details?.change_request?.ref).filter(Boolean));
   return {
     status: 200,
     body: JSON.stringify({
       ...env,
-      items,
-      edges: [...selectedEdges.values()],
-      activities: rangedActivities,
+      items: commitsView ? items.filter((item) => commitChangeRequestRefs.has(item.id)) : items,
+      edges: commitsView ? [] : [...selectedEdges.values()],
+      activities: commitsView ? commitRows : rangedActivities,
+      ...(commitsView ? { review_threads: [] } : {}),
       aggregates: [],
       repo_metrics: (env.repo_metrics || []).map((metric) => ({
         ...metric,
@@ -744,7 +752,7 @@ function rangeProjection(rawBody, reqUrl) {
         total_items: env.items.length,
         truncated: true,
       },
-      range_query: { kind: "time_range", timezone: "UTC", from: fromIso, to: toIso },
+      range_query: { kind: "time_range", timezone: "UTC", from: fromIso, to: toIso, ...(commitsView ? { view: "commits" } : {}) },
     }),
   };
 }
@@ -885,6 +893,7 @@ async function handleSmokeRequest(req, res) {
     }
     if (p === "/api/range") {
       rangeRequestCount += 1;
+      rangeRequestLog.push(req.url || "/api/range");
       const delayMs = rangeResponseDelayMs;
       if (delayMs > 0) await sleep(delayMs);
       if (rangeFailOnce) {
@@ -1192,6 +1201,8 @@ const chrome = spawn(
   chromeBinary(),
   [
     "--headless=new", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
+    // The hover probes exercise a desktop pointer, including on headless Linux.
+    "--blink-settings=primaryHoverType=2,availableHoverTypes=2",
     `--user-data-dir=${userDataDir}`,
     `--remote-debugging-port=${CDP_PORT}`, "--remote-allow-origins=*",
     "about:blank",
@@ -1240,6 +1251,12 @@ try {
       const p = pending.get(m.id);
       pending.delete(m.id);
       m.error ? p.rej(new Error(JSON.stringify(m.error))) : p.res(m.result);
+      return;
+    }
+    // A page left with unsaved edits asks before it unloads, and that dialog
+    // blocks every later CDP call (a navigation included) until it is answered.
+    if (m.method === "Page.javascriptDialogOpening") {
+      void send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
       return;
     }
     if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") {
@@ -1718,6 +1735,29 @@ try {
   // left covering a usable app: the "frozen / blank" regression).
   const bootSplashServed = (await readFile(join(DIST, "index.html"), "utf8")).includes('id="boot-splash"');
   const bootSplashRemoved = await waitValue("document.getElementById('boot-splash') ? null : 'gone'");
+  // #870: a cold start on Commits asks for the slim `commits` range view (the
+  // other activity kinds, items, edges, and review threads dominate a long range
+  // and the page never reads them). Opening a page that needs the complete
+  // envelope must replace the slim env with a complete one rather than render
+  // Items from it, and must not request the slim view again. Commits is made the
+  // default tab so the cold start lands there instead of on the pinned Live tab.
+  await send("Runtime.evaluate", { expression: "localStorage.setItem('symphony-board:default-tab','commits')" });
+  await sleep(500);
+  const rangeUrlsBeforeSlim = [...rangeRequestLog];
+  await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/?slim-range-view=1` });
+  await waitHtml("document.querySelector('.commits-page .commit-row')");
+  const slimCommitsUrls = [...rangeRequestLog].slice(rangeUrlsBeforeSlim.length);
+  await send("Runtime.evaluate", { expression: "location.hash = '#/items'" });
+  await waitHtml("document.querySelector('.items-page .item-row')");
+  const slimThenItemsUrls = [...rangeRequestLog].slice(rangeUrlsBeforeSlim.length + slimCommitsUrls.length);
+  const slimItemsRows = (await send("Runtime.evaluate", { expression: "document.querySelectorAll('.items-page .item-row').length", returnByValue: true })).result.value || 0;
+  await send("Runtime.evaluate", { expression: "location.hash = '#/commits'" });
+  await waitHtml("document.querySelector('.commits-page .commit-row')");
+  const backToCommitsUrls = [...rangeRequestLog].slice(rangeUrlsBeforeSlim.length + slimCommitsUrls.length + slimThenItemsUrls.length);
+  // Back to the Live landing the rest of the run expects.
+  await send("Runtime.evaluate", { expression: "localStorage.setItem('symphony-board:default-tab','live')" });
+  await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/` });
+  await waitHtml("document.querySelector('.live-page') && document.querySelector('.tab-live.tab-on')");
   // #488: under the range-as-download model the selected range IS the primary
   // download — there is no separate /api/range OVERLAY and no "Loading range…"
   // spinner anymore; a range change re-fetches the primary env stale-while-
@@ -2750,6 +2790,49 @@ try {
     })()`,
     returnByValue: true,
   })).result.value || {};
+  // Exercise the actual copy buttons with both browser clipboard failure modes.
+  async function checkCopyFailure(selector) {
+    const result = await send("Runtime.evaluate", {
+      expression: `(async () => {
+        const button = document.querySelector(${JSON.stringify(selector)});
+        if (!button) return { present: false };
+        const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        const execCommand = Object.getOwnPropertyDescriptor(document, 'execCommand');
+        const rejections = [];
+        const onRejected = (event) => rejections.push(String(event.reason));
+        window.addEventListener('unhandledrejection', onRejected);
+        const failures = [];
+        try {
+          for (const mode of ['legacy', 'async']) {
+            Object.defineProperty(navigator, 'clipboard', { configurable: true, value:
+              mode === 'legacy' ? undefined : {
+                writeText: async () => { throw new Error('fixture clipboard denial'); },
+              },
+            });
+            Object.defineProperty(document, 'execCommand', { configurable: true, value: () => false });
+            button.click();
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            failures.push({ mode, copied: button.classList.contains('is-copied') });
+          }
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+            writeText: async () => {},
+          } });
+          button.click();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return { present: true, failures, rejections, success: button.classList.contains('is-copied') };
+        } finally {
+          window.removeEventListener('unhandledrejection', onRejected);
+          if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+          else delete navigator.clipboard;
+          if (execCommand) Object.defineProperty(document, 'execCommand', execCommand);
+          else delete document.execCommand;
+        }
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    return result.result.value || {};
+  }
   // Page 3 — the Activity feed: developer-significant events from item state
   // transitions plus provider REST activity surfaces.
   await send("Emulation.setDeviceMetricsOverride", { width: 1880, height: 1100, deviceScaleFactor: 1, mobile: false });
@@ -2757,6 +2840,7 @@ try {
   await send("Runtime.evaluate", { expression: "location.hash = '#/activity'" });
   await sleep(300);
   const activityHtml = await waitHtml("document.querySelector('.activity-row')");
+  const activityCopyFailure = await checkCopyFailure('.activity-row button[aria-label^="Copy "]');
   await captureOutboundLinks('Activity', ['.activity-meta a.card-repo']);
   await captureTitleLinkHitTarget("activity row", ".activity-page .activity-title[href]", ".activity-row");
   const activityListText = await textOf(".activity-list");
@@ -3213,6 +3297,7 @@ try {
   await send("Runtime.evaluate", { expression: "location.hash = '#/commits'" });
   await sleep(300);
   const commitsHtml = await waitHtml("document.querySelector('.commits-page .commit-row')");
+  const commitsCopyFailure = await checkCopyFailure(".commits-page .commit-copy-button:not(:disabled)");
   await captureOutboundLinks('Commits', ['.commit-meta-repo a.card-repo', '.commit-ref-chip a']);
   await captureTitleLinkHitTarget("commits row", ".commits-page .commit-message-link[href]", ".commit-row-body");
   const commitsLinkDecoration = [];
@@ -3712,6 +3797,39 @@ try {
   await send("Runtime.evaluate", { expression: "location.hash = '#/settings'" });
   await sleep(300);
   const settingsHtml = await waitHtml("document.querySelector('.settings-page .settings-repo')");
+  // Exercise the real Settings action while capturing the clipboard locally.
+  // No permissions, provider calls, or environment diagnostics enter the copy.
+  const expectedClientVersion = JSON.parse(await readFile(join(ROOT, "package.json"), "utf8")).version;
+  const settingsVersion = (await send("Runtime.evaluate", {
+    expression: `(async () => {
+      const block = document.querySelector('.settings-version');
+      if (!block) return { present: false };
+      const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      let copied = null;
+      try {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: async (text) => { copied = text; },
+        } });
+        block.querySelector('button').click();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const success = block.querySelector('[role="status"]').textContent;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: async () => { throw new Error('fixture clipboard denial'); },
+        } });
+        block.querySelector('button').click();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { present: true, version: block.querySelector('[data-client-version]').textContent,
+          build: block.querySelector('[data-client-build]').textContent, copied, success,
+          failure: block.querySelector('[role="status"]').textContent,
+          backendUnavailable: block.textContent.includes('Backend: Unavailable') };
+      } finally {
+        if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor);
+        else delete navigator.clipboard;
+      }
+    })()`,
+    awaitPromise: true,
+    returnByValue: true,
+  })).result.value || {};
   await captureOutboundLinks('Settings', ['a.settings-repo-name']);
   const settingsGroups = (await send("Runtime.evaluate", {
     expression: `(() => {
@@ -4158,6 +4276,30 @@ try {
         selectedRows: split?.querySelectorAll('.commit-row-selected').length ?? -1,
       };
     })()`,
+    returnByValue: true,
+  })).result.value || {};
+  // The phone page is one column that scrolls with the document: the list, the
+  // overview and the rail must stay in their own bands at every scroll offset.
+  // Sticky columns (meant for the side-by-side tiers) slid over each other.
+  const commitsPhoneScroll = (await send("Runtime.evaluate", {
+    expression: `new Promise(async (resolve) => {
+      const columns = ['.commit-list', '.commits-context', '.commits-rail'];
+      const band = (el) => { const r = el.getBoundingClientRect(); return { top: r.top + scrollY, bottom: r.bottom + scrollY }; };
+      const nodes = columns.map((selector) => document.querySelector('.commits-split > ' + selector));
+      const range = document.documentElement.scrollHeight - innerHeight;
+      const offsets = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(range * f));
+      let overlaps = 0;
+      for (const offset of offsets) {
+        scrollTo(0, offset);
+        await new Promise((r) => setTimeout(r, 60));
+        const bands = nodes.map((el) => el && band(el));
+        if (bands.some((b) => !b)) { overlaps = -1; break; }
+        for (let i = 1; i < bands.length; i++) if (bands[i].top < bands[i - 1].bottom - 1) overlaps++;
+      }
+      scrollTo(0, 0);
+      resolve({ present: nodes.every(Boolean), scrollable: range > innerHeight / 2, overlaps, sticky: nodes.slice(1).map((el) => el && getComputedStyle(el).position) });
+    })`,
+    awaitPromise: true,
     returnByValue: true,
   })).result.value || {};
   // The system/browser Back must close a phone reader before leaving Commits.
@@ -7760,8 +7902,108 @@ try {
   await send("Emulation.setDeviceMetricsOverride", { width: 412, height: 900, deviceScaleFactor: 1, mobile: false });
   await waitHtml("document.querySelector('.commits-rail .live-rank-item .live-rank-name')");
   const smokeBranchLabel = "feature/very-long-branch-name-for-viewport-tooltip-regression";
+  const phoneRankName = (await send("Runtime.evaluate", {
+    expression: `(async () => {
+      const block = [...document.querySelectorAll('.commits-rail .rail-block')].find((candidate) => (candidate.querySelector('.rail-block-title')?.textContent || '').trim() === 'Top branches');
+      const row = [...(block?.querySelectorAll('.live-rank-item') || [])].find((candidate) => candidate.querySelector('.live-rank-name'));
+      const name = row?.querySelector('.live-rank-name');
+      const tip = row?.querySelector('.rank-name-tip');
+      const tipLabel = tip?.querySelector('.live-rank-name');
+      const button = row?.querySelector('.live-rank-item-action');
+      const bar = row?.querySelector('.live-rank-bar-cell');
+      const count = row?.querySelector('.live-rank-tooltip');
+      if (!row || !name || !tip || !tipLabel || !button || !bar || !count) return { found: false };
+      const originalName = name.textContent;
+      const originalTip = tip.innerHTML;
+      const originalArmed = row.dataset.nameTip;
+      const footer = name.closest('.live-rank-footer');
+      const entityMenu = name.closest('.rank-entity-menu');
+      const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; };
+      const layout = () => ({ row: box(row), footer: box(footer), entityMenu: box(entityMenu), bar: box(bar), count: box(count) });
+      row.dataset.nameTip = 'none';
+      name.focus({ preventScroll: true });
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const before = layout();
+      name.blur();
+      name.textContent = ${JSON.stringify(smokeBranchLabel)};
+      // Keep the real link/menu supplied by RankEntityLabel. Replacing the
+      // tooltip's textContent would remove the production child whose label
+      // must remain readable inside the full-name tip.
+      tipLabel.textContent = ${JSON.stringify(smokeBranchLabel)};
+      row.dataset.nameTip = 'none';
+      name.focus({ preventScroll: true });
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const after = layout();
+      const style = getComputedStyle(name);
+      const tipStyle = getComputedStyle(tip);
+      const tipLabelStyle = getComputedStyle(tipLabel);
+      const footerStyle = getComputedStyle(footer);
+      const rowStyle = getComputedStyle(row);
+      const visible = getComputedStyle(tip).visibility === 'visible';
+      const stable = ['row', 'bar', 'count'].every((key) =>
+        ['left', 'top', 'right', 'bottom', 'width', 'height'].every((edge) => Math.abs(before[key][edge] - after[key][edge]) < 1)
+      );
+      const nameRect = box(name);
+      const rowRect = box(row);
+      const result = {
+        found: true,
+        label: name.textContent,
+        tipText: tip.textContent,
+        tipLabelText: tipLabel.textContent,
+        tipLabelTagName: tipLabel.tagName,
+        tipLabelPreserved: tip.contains(tipLabel),
+        tipVisibleOnFocus: visible,
+        armed: row.dataset.nameTip,
+        clipped: name.scrollWidth > name.clientWidth + 1,
+        clientWidth: name.clientWidth,
+        scrollWidth: name.scrollWidth,
+        whiteSpace: style.whiteSpace,
+        textOverflow: style.textOverflow,
+        overflow: style.overflow,
+        tipWhiteSpace: tipStyle.whiteSpace,
+        tipTextOverflow: tipStyle.textOverflow,
+        tipOverflow: tipStyle.overflow,
+        tipFullyReadable: tip.scrollWidth <= tip.clientWidth + 1 && tip.scrollHeight <= tip.clientHeight + 1,
+        tipLabelWhiteSpace: tipLabelStyle.whiteSpace,
+        tipLabelTextOverflow: tipLabelStyle.textOverflow,
+        tipLabelOverflow: tipLabelStyle.overflow,
+        tipLabelFullyReadable: tipLabel.scrollWidth <= tipLabel.clientWidth + 1 && tipLabel.scrollHeight <= tipLabel.clientHeight + 1,
+        tipLabelClientWidth: tipLabel.clientWidth,
+        tipLabelScrollWidth: tipLabel.scrollWidth,
+        tipClientWidth: tip.clientWidth,
+        tipScrollWidth: tip.scrollWidth,
+        activeElementMatchesName: document.activeElement === name,
+        rowFocusWithin: row.matches(':focus-within'),
+        tipOpacity: getComputedStyle(tip).opacity,
+        tipVisibility: getComputedStyle(tip).visibility,
+        viewportWidth: document.documentElement.clientWidth,
+        phoneMediaMatches: window.matchMedia('(max-width: 760px)').matches,
+        footerPosition: footerStyle.position,
+        footerWidth: footerStyle.width,
+        footerLeft: footerStyle.left,
+        footerRight: footerStyle.right,
+        footerGridColumns: footerStyle.gridTemplateColumns,
+        rowGridColumns: rowStyle.gridTemplateColumns,
+        nameInsideRow: nameRect.left >= rowRect.left - 1 && nameRect.right <= rowRect.right + 1,
+        rowHeight: after.row.height,
+        rowHeightBefore: before.row.height,
+        columnsAndRowStable: stable,
+        layoutBefore: before,
+        layoutAfter: after,
+      };
+      name.blur();
+      name.textContent = originalName;
+      tip.innerHTML = originalTip;
+      if (originalArmed === undefined) delete row.dataset.nameTip;
+      else row.dataset.nameTip = originalArmed;
+      return result;
+    })()`,
+    awaitPromise: true,
+    returnByValue: true,
+  })).result.value || {};
+  console.log("phone rank name fit:", JSON.stringify(phoneRankName));
   const bottomNameTip = (await send("Runtime.evaluate", {
-    expression: "(() => { const block = [...document.querySelectorAll('.commits-rail .rail-block')].find((candidate) => (candidate.querySelector('.rail-block-title')?.textContent || '').trim() === 'Top branches'); const row = [...(block?.querySelectorAll('.live-rank-item') || [])].find((candidate) => candidate.querySelector('.live-rank-name')); const name = row?.querySelector('.live-rank-name'); const tip = row?.querySelector('.rank-name-tip'); const button = row?.querySelector('.live-rank-item-action'); if (!row || !name || !tip || !button) return { found: false }; row.id = 'smoke-bottom-name-tip'; row.dataset.nameTip = 'none'; name.textContent = 'feature/very-long-branch-name-for-viewport-tooltip-regression'; tip.textContent = 'feature/very-long-branch-name-for-viewport-tooltip-regression'; name.style.maxWidth = '100px'; row.style.position = 'fixed'; row.style.left = '12px'; row.style.top = '858px'; row.style.width = '280px'; row.style.height = '28px'; row.style.display = 'flex'; row.style.alignItems = 'center'; tip.style.top = ''; tip.style.bottom = ''; return { found: true, truncated: name.scrollWidth > name.clientWidth + 1, text: tip.textContent }; })()",
+    expression: "(() => { const block = [...document.querySelectorAll('.commits-rail .rail-block')].find((candidate) => (candidate.querySelector('.rail-block-title')?.textContent || '').trim() === 'Top branches'); const row = [...(block?.querySelectorAll('.live-rank-item') || [])].find((candidate) => candidate.querySelector('.live-rank-name')); const name = row?.querySelector('.live-rank-name'); const tip = row?.querySelector('.rank-name-tip'); const tipLabel = tip?.querySelector('.live-rank-name'); const button = row?.querySelector('.live-rank-item-action'); if (!row || !name || !tip || !tipLabel || !button) return { found: false }; row.id = 'smoke-bottom-name-tip'; row.dataset.nameTip = 'none'; name.textContent = 'feature/very-long-branch-name-for-viewport-tooltip-regression'; tipLabel.textContent = 'feature/very-long-branch-name-for-viewport-tooltip-regression'; name.style.maxWidth = '100px'; row.style.position = 'fixed'; row.style.left = '12px'; row.style.top = '858px'; row.style.width = '280px'; row.style.height = '28px'; row.style.display = 'flex'; row.style.alignItems = 'center'; tip.style.top = ''; tip.style.bottom = ''; return { found: true, truncated: name.scrollWidth > name.clientWidth + 1, text: tipLabel.textContent, tipLabelPreserved: tip.contains(tipLabel) }; })()",
     returnByValue: true,
   })).result.value || {};
   bottomNameTip.beforeFix = (await send("Runtime.evaluate", {
@@ -7780,6 +8022,23 @@ try {
     expression: `(() => { const row = document.querySelector('#smoke-bottom-name-tip'); const tip = row?.querySelector('.rank-name-tip'); const button = row?.querySelector('.live-rank-item-action'); const r = tip?.getBoundingClientRect(); return r ? { top: r.top, bottom: r.bottom, visible: getComputedStyle(tip).visibility === 'visible', armed: row.dataset.nameTip, focused: document.activeElement === button } : null; })()`,
     returnByValue: true,
   })).result.value;
+  if (process.env.SYMPHONY_BOARD_SMOKE_SHOTS) {
+    await send("Runtime.evaluate", {
+      expression: `(() => {
+        const row = document.querySelector('#smoke-bottom-name-tip');
+        if (!row) return false;
+        for (const child of document.body.children) child.style.visibility = 'hidden';
+        row.style.visibility = 'visible';
+        return true;
+      })()`,
+      returnByValue: true,
+    });
+    const shot = await send("Page.captureScreenshot", { format: "png" });
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    mkdirSync(process.env.SYMPHONY_BOARD_SMOKE_SHOTS, { recursive: true });
+    writeFileSync(join(process.env.SYMPHONY_BOARD_SMOKE_SHOTS, "rank-name-tooltip-412x900.png"), Buffer.from(shot.data, "base64"));
+    await send("Runtime.evaluate", { expression: "for (const child of document.body.children) child.style.visibility = ''; document.querySelector('#smoke-bottom-name-tip').style.visibility = '';" });
+  }
   await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
   await send("Runtime.evaluate", { expression: "location.hash = '#/activity'" });
   await send("Emulation.setDeviceMetricsOverride", { width: 2048, height: 1152, deviceScaleFactor: 1, mobile: false });
@@ -8852,6 +9111,9 @@ try {
   const narrowAuthorName = commitsAuthorNameWidths.find((row) => row.width === 933) || {};
 
   const checks = [
+    [slimCommitsUrls.length >= 1 && slimCommitsUrls.every((url) => url.includes("view=commits")), `range view: a cold start on Commits requests the slim commits view (${JSON.stringify(slimCommitsUrls)})`],
+    [slimThenItemsUrls.length === 1 && !slimThenItemsUrls[0].includes("view=") && slimItemsRows > 0, `range view: opening Items replaces the slim env with one complete request (${JSON.stringify(slimThenItemsUrls)}, ${slimItemsRows} rows)`],
+    [backToCommitsUrls.length === 0, `range view: returning to Commits keeps the complete env without a new request (${JSON.stringify(backToCommitsUrls)})`],
     ...commitsLinkDecoration.map((result, index) => {
       const width = [412, 1280][index];
       const covered = ["title", "repo", "author", "pullRequest", "branch", "sha"];
@@ -9858,6 +10120,7 @@ try {
         rankHover.clippedRow.label.includes(rankHover.clippedRow.tipText.replace(/ · .*$/, "").slice(0, 20)),
       `activity: in the 2048px stack tier a ranked row's hover moves no cell and its tip stays inside the row: a filter row says what a click does, a fitting name shows no tip, a clipped one shows the whole name (${JSON.stringify(rankHover)})`,
     ],
+    [phoneRankName.found && phoneRankName.label === smokeBranchLabel && phoneRankName.clipped === true && phoneRankName.whiteSpace === "nowrap" && phoneRankName.textOverflow === "ellipsis" && phoneRankName.overflow === "hidden" && phoneRankName.armed === "show" && phoneRankName.tipVisibleOnFocus === true && phoneRankName.tipText.includes(smokeBranchLabel) && phoneRankName.tipLabelText === smokeBranchLabel && phoneRankName.tipLabelPreserved === true && phoneRankName.tipWhiteSpace === "normal" && phoneRankName.tipTextOverflow === "clip" && phoneRankName.tipOverflow !== "hidden" && phoneRankName.tipFullyReadable === true && phoneRankName.tipLabelWhiteSpace === "normal" && phoneRankName.tipLabelTextOverflow === "clip" && phoneRankName.tipLabelOverflow !== "hidden" && phoneRankName.tipLabelFullyReadable === true && phoneRankName.nameInsideRow === true && phoneRankName.rowHeight === phoneRankName.rowHeightBefore && phoneRankName.columnsAndRowStable === true, `commits: a long rank name ellipsizes with its full production tooltip label readable at 412x900 without shifting the row or its other cells (${JSON.stringify(phoneRankName)})`],
     [bottomNameTip.found && bottomNameTip.truncated === true && bottomNameTip.text === smokeBranchLabel && bottomNameTip.beforeFix?.bottom > 892 && [bottomNameTip.tipFirstEntry, bottomNameTip.tipSecondEntry].every((tip) => tip?.focused === true && tip?.visible === true && tip.top >= 8 && tip.bottom <= 892), `rank name tip: a truncated branch label that crosses the 412x900 bottom gutter before placement fits after first focus and repeat focus (${JSON.stringify(bottomNameTip)})`],
     [
       rankMore.length >= 5 && rankMore.every((b) => b.more === false && b.rows <= 8),
@@ -10177,6 +10440,14 @@ try {
     [has(settingsConfigHtml, "config-add-source") && has(settingsConfigHtml, "config-save-button"), "config: add-source form and explicit save render"],
     // page 5: the settings repo filter renders its checkboxes + count
 	    [has(settingsHtml, "settings-page"), "settings: page rendered"],
+    ...[["Activity", activityCopyFailure], ["Commits", commitsCopyFailure]].map(([page, result]) => [
+      result.present && result.failures?.length === 2 && result.failures.every((failure) => !failure.copied) && result.rejections?.length === 0 && result.success,
+      `${page}: legacy and async clipboard refusals stay handled without copied feedback; success still copies (${JSON.stringify(result)})`,
+    ]),
+    [settingsVersion.present && settingsVersion.version === expectedClientVersion && /^[a-f0-9]{7}$/i.test(settingsVersion.build) && settingsVersion.backendUnavailable, "settings: embedded client release version/build and separate unavailable backend render"],
+    [settingsVersion.copied === `Client (${STANDALONE_SMOKE ? "Standalone" : "Web"}): ${expectedClientVersion}\nBuild: ${settingsVersion.build}\nBackend: Unavailable` && settingsVersion.success === "Copied", "settings: Copy version writes only surface, version and build"],
+    [settingsVersion.failure?.startsWith("Copy failed."), "settings: clipboard rejection offers manual copy without claiming success"],
+
 	    [settingsRepos >= 2, `settings: repo checkboxes rendered (${settingsRepos} >= 2)`],
 	    [/repos shown/.test(settingsHtml), "settings: repo count shown"],
 	    // settings: source hide toggle, the read-only source color swatch, and the
@@ -10195,6 +10466,7 @@ try {
     [commitDetailRhythm.measured === true && commitDetailRhythm.gapBeforeBody >= 8 && commitDetailRhythm.metaTighterThanBody === true, `commits: the detail body panel is separated from the meta list (${JSON.stringify(commitDetailRhythm)})`],
     [commitFilesRail.enabled === true && commitFilesRail.isRailBlock === true && commitFilesRail.isFirstBlock === true && commitFilesRail.title === "Changed files" && commitFilesRail.inDetail === false && commitFilesRail.detailStillRenders === true, `commits: changed files lead the digest rail when enabled (${JSON.stringify(commitFilesRail)})`],
     [commitsCompactSplits.every(r => r.targetSha && r.filtersCollapsed && r.opened && r.fits && r.independentScroll && r.sha.includes(r.targetSha) && r.filesMounted && r.noHorizontalOverflow && r.overlayClosed && r.closed), `commits: foldable list/detail split and filter collapse (${JSON.stringify(commitsCompactSplits)})`],
+    [commitsPhoneScroll.present === true && commitsPhoneScroll.scrollable === true && commitsPhoneScroll.overlaps === 0, `commits: phone columns scroll with the page without overlapping (${JSON.stringify(commitsPhoneScroll)})`],
     [commitsMobileBeforeTap.selected === true && commitsMobileBeforeTap.overlayOpen === false && commitsMobileBeforeTap.targetSha !== "" && commitsMobileDetail.open === true && commitsMobileDetail.fixed === true && commitsMobileDetail.selectedIsTappedRow === true && commitsMobileDetail.selectedRows === 1 && commitsMobileDetail.detailSha.startsWith(commitsMobileBeforeTap.targetSha) && commitsMobileDetail.detailVisible === true && commitsMobileDetail.filesMounted === true && commitsMobileDetail.filesHiddenOnInfo === true && commitsMobileDetail.listHidden === true && commitsMobileDetail.overviewHidden === true && commitsMobileDetail.backLabel.includes("commits") && commitsMobileDetail.noHorizontalOverflow === true && commitsMobileWide.overlayClosed === true && commitsMobileWide.dialogRemoved === true && commitsMobileWide.detailVisible === true && commitsMobilePortraitReturn.closed === true && commitsMobilePortraitReturn.rowPresent === true && commitsMobileAfterBack.closed === true && commitsMobileAfterBack.listVisible === true && commitsMobileAfterBack.detailClosed === true && commitsMobileAfterBack.selectedRows === 0, `commits: phone detail opens for the tapped commit, handles rotation, then returns to the list (${JSON.stringify({ before: commitsMobileBeforeTap, open: commitsMobileDetail, wide: commitsMobileWide, portrait: commitsMobilePortraitReturn, back: commitsMobileAfterBack })})`],
     [commitFilesTree.rendered === true && commitFilesTree.rows === 11 && commitFilesTree.lines >= 17 && commitFilesTree.clipped === false && commitFilesTree.maxHeight === "none" && commitFilesTree.treeBeforeList === true && commitFilesTree.totalLast === true && commitFilesTree.summary === "11 directories, 11 files", `commits: the changed-files tree renders whole above the rows (${JSON.stringify(commitFilesTree)})`],
     [selectionSurfaces.length === 5 && selectionSurfaces.every(s => s.found && s.themes.length === 2 && s.themes.every(t => t.matches && t.wrapperClear)), `selection: content lists share quiet card surfaces in both themes, without virtual-row shading (${JSON.stringify(selectionSurfaces)})`],

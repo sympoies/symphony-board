@@ -1,6 +1,6 @@
 {
   "name": "@symphony-board/desktop-standalone",
-  "version": "1.27.5",
+  "version": "1.27.19",
   "private": true,
   "description": "Fully self-contained macOS app: the symphony-board UI plus the bundled Node sync daemon, SQLite store, and contract server. No Docker, no external server.",
   "type": "module",
@@ -11,6 +11,6 @@
     "info": "tauri info"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.1"
+    "@tauri-apps/cli": "^2.13.0"
   }
 }

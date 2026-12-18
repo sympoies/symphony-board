@@ -10,7 +10,9 @@
     "build:standalone": "tsc -p tsconfig.json --noEmit && VITE_SYMPHONY_BOARD_CLIENT=standalone VITE_SYMPHONY_BOARD_SERVER_URL=http://127.0.0.1:8787/ vite build --outDir dist-standalone --emptyOutDir",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
-    "smoke": "node --disable-warning=ExperimentalWarning scripts/render-smoke.mjs",
+    "smoke": "pnpm run smoke:rank-headers && pnpm run smoke:grouped-who && node --disable-warning=ExperimentalWarning scripts/ranking-controls-smoke.mjs && node --disable-warning=ExperimentalWarning scripts/commit-churn-smoke.mjs && node --disable-warning=ExperimentalWarning scripts/commits-columns-smoke.mjs && node --disable-warning=ExperimentalWarning scripts/render-smoke.mjs",
+    "smoke:rank-headers": "node --disable-warning=ExperimentalWarning scripts/rank-header-long-tmp-smoke.mjs",
+    "smoke:grouped-who": "node --disable-warning=ExperimentalWarning scripts/grouped-who-smoke.mjs",
     "smoke:standalone": "SYMPHONY_BOARD_SMOKE_DIST=dist-standalone SYMPHONY_BOARD_SMOKE_STANDALONE=1 node --disable-warning=ExperimentalWarning scripts/render-smoke.mjs",
     "build:dev": "SYMPHONY_BOARD_SMOKE_DEV=1 vite build",
     "smoke:dev": "SYMPHONY_BOARD_SMOKE_DIST=dist-dev node --disable-warning=ExperimentalWarning scripts/render-smoke.mjs",
@@ -18,15 +20,15 @@
   },
   "dependencies": {
     "@symphony-board/contract": "workspace:*",
-    "@tauri-apps/plugin-fs": "^2.6.0",
-    "@tauri-apps/plugin-http": "^2.8.0",
-    "@tauri-apps/plugin-opener": "^2.7.0",
-    "@xyflow/react": "^12.12.0",
-    "d3-force": "^3.0.0",
+    "@tauri-apps/plugin-fs": "^2.8.0",
+    "@tauri-apps/plugin-http": "^2.10.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@xyflow/react": "^13.1.0",
+    "d3-force": "^3.0.1",
     "dagre": "^0.8.5",
-    "fflate": "^0.8.3",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
+    "fflate": "^0.8.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
     "rehype-raw": "^7.0.0",
     "rehype-sanitize": "^6.0.0",
@@ -35,10 +37,10 @@
   "devDependencies": {
     "@types/d3-force": "^3.0.10",
     "@types/dagre": "^0.7.52",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.1.1",
+    "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^7.0.2",
-    "vite": "^8.3.2"
+    "vite": "^8.4.2"
   }
 }
