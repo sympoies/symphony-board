@@ -1,811 +1,402 @@
-# Contract Versioning
+# Contract Specification
 
-The contract is LAYER 3: the serialized projection consumed by the UI and any
-external reader. It is not the SQLite schema and not the stored truth. It is
-derived from raw/canonical data whenever `emit` runs.
+The contract is Layer 3: the serialized JSON projection consumed by the UI and external readers. It is derived from the canonical store (SQLite or Postgres) whenever `emit` or `/api/range` runs — never the database schema or stored truth.
 
-Definition files:
+Current emitted version: `4.11.0`. The UI supports contract major `4` and warns on any other major. Consumers must check the envelope's `contract_version`, not the private metadata version in `packages/contract/package.json`.
 
-- `packages/contract/contract.schema.json`: normative JSON Schema
-- `packages/contract/types.ts`: TypeScript DTO mirror
-- `src/contract/version.ts`: `CONTRACT_VERSION` and `GENERATOR`
-- `src/contract/validate.ts`: dependency-free producer validator
-
-Current emitted version: `4.11.0`.
-
-Major 4 version index (newest first). Each note lives beside the field it
-changes; earlier majors are described inline where their fields are defined.
-
-| Version | Kind | Change | Section |
-| --- | --- | --- | --- |
-| `4.11.0` | additive | optional `range_query.view`; opt-in slim `GET /api/range?view=commits` projection | Range Query |
-| `4.10.0` | additive | optional `sync_run` checkpoint coverage for per-source publication | Sync Checkpoints |
-| `4.9.1` | clarification | `target_ref` / `title` filled on comment rows; any in-range row's target is a range support row | [Activities](contract-activities-reference.md#activities) |
-| `4.9.0` | additive | optional top-level `commit_file_stats` | [Commit File Stats](contract-activities-reference.md#commit-file-stats) |
-| `4.8.2` | clarification | `details.change_request` on commit activity rows; in-range commits pull their change request into a range response | [Activities](contract-activities-reference.md#activities) |
-| `4.8.1` | clarification | `details.merge` / `details.default_branch` on commit activity rows | [Activities](contract-activities-reference.md#activities) |
-| `4.8.0` | additive | `items[].window_reasons` value `program_tracker`; open labeled program trackers are always emitted | Item Window |
-| `4.7.3` | clarification | `parent` / `blocks` edges from program tracker phase tables | Edges |
-| `4.7.2` | clarification | `details.actor_avatar_url` on supported activity rows | [Activities](contract-activities-reference.md#activities) |
-| `4.7.1` | clarification | `details.additions` / `details.deletions` on commit activity rows | [Activities](contract-activities-reference.md#activities) |
-| `4.7.0` | additive | optional top-level `actor_directory` | [Activities](contract-activities-reference.md#activities) |
-| `4.6.0` | additive | optional `items[].comments` (`{ total }`) | [Activities](contract-activities-reference.md#activities) |
-| `4.5.0` | additive | optional `items[].body` | [Activities](contract-activities-reference.md#activities) |
-| `4.4.0` | additive | range `activity_target` item rows and `item_window.activity_target_items` | [Activities](contract-activities-reference.md#activities) |
-| `4.3.0` | additive | `review_threads[].last_comment_at` | [Activities](contract-activities-reference.md#activities) |
-| `4.2.1` | clarification | config is the source of truth for surfaced sources, repos, and rows | Config-Gated Projection |
-| `4.2.0` | additive | `review_threads[].comments[].avatar_url` | [Activities](contract-activities-reference.md#activities) |
-| `4.1.0` | additive | optional top-level `review_threads[]` | [Activities](contract-activities-reference.md#activities) |
-| `4.0.0` | major | static `activities[]` windowed to 30 days; activity `id` / `summary` removed; `activity_daily` added | [Activities](contract-activities-reference.md#activities), [Activity Daily](contract-activities-reference.md#activity-daily) |
-
-The private workspace package version in `packages/contract/package.json` is
-package metadata. Consumers must use the envelope's `contract_version`, not the
-package version, to decide compatibility.
+| File | Role |
+| --- | --- |
+| `packages/contract/contract.schema.json` | Normative JSON Schema (draft 2020-12) |
+| `packages/contract/types.ts` | TypeScript DTO mirror (type-only) |
+| `src/contract/version.ts` | `CONTRACT_VERSION` and `GENERATOR` |
+| `src/contract/validate.ts` | Zero-dependency producer validator |
 
 ## Envelope
 
+Skeletal top-level fields (`sync_run` and `range_query` occur in separate responses) (`additionalProperties: false` in the schema):
+
 ```jsonc
 {
-  "contract_version": "4.10.0",
+  "contract_version": "4.11.0",
   "generated_at": "2026-06-08T00:00:00.000Z",
-  "generator": "symphony-board/<app-version>", // <name>/<root package.json version>
+  "generator": "symphony-board/<app-version>",
   "timezone": "UTC",
+  "sync_run": { "mode": "full", "source_scope": null, "status": "ok", "sources": [] },
   "sources": [
-    {
-      "source_id": "github:github.com",
-      "kind": "github",
-      "host": "github.com",
-      "display_name": "GitHub",
-      "last_success_at": "2026-06-08T00:00:00.000Z",
-      "last_status": "ok",
-      "color": "#1f6feb"
-    }
+    { "source_id": "github:github.com", "kind": "github", "host": "github.com", "display_name": "GitHub", "last_success_at": "...", "last_status": "ok", "color": "#1f6feb" }
   ],
-  "items": [
-    {
-      "id": "github:github.com|ISSUE_1",
-      "source_id": "github:github.com",
-      "external_id": "ISSUE_1",
-      "kind": "issue",
-      "project_path": "sympoies/symphony-board",
-      "iid": 56,
-      "url": "https://github.com/sympoies/symphony-board/issues/56",
-      "title": "Contract windowing",
-      "body": "Provider issue or PR/MR body text.",
-      "state": "open",
-      "state_raw": "OPEN",
-      "state_reason": null,
-      "is_draft": null,
-      "author": "dev-a",
-      "created_at": "2026-06-01T00:00:00.000Z",
-      "updated_at": "2026-06-08T00:00:00.000Z",
-      "closed_at": null,
-      "merged_at": null,
-      "labels": [],
-      "review_state": null,
-      "ci_state": null,
-      "merge_state": null,
-      "review_threads": null,
-      "milestone": null,
-      "comments": { "total": 3 },
-      "demand": 3,
-      "last_seen_at": "2026-06-08T00:00:00.000Z",
-      "window_reasons": ["primary", "edge_endpoint"]
-    }
-  ],
-  "edges": [],
-  "activities": [],
-  "review_threads": [
-    {
-      "id": "github:github.com|PRRT_1",
-      "source_id": "github:github.com",
-      "external_id": "PRRT_1",
-      "project_path": "sympoies/symphony-board",
-      "target_ref": "github:github.com|PR_2",
-      "target_iid": 2,
-      "title": "Improve sync",
-      "url": "https://github.com/sympoies/symphony-board/pull/2#discussion_r1",
-      "is_resolved": false,
-      "is_outdated": false,
-      "resolved_by": null,
-      "path": "src/sync.ts",
-      "line": 42,
-      "start_line": 40,
-      "comments_total": 2,
-      "comments": [
-        {
-          "id": "PRRC_1",
-          "author": "reviewer",
-          "avatar_url": "https://avatars.githubusercontent.com/u/1?v=4",
-          "body": "Please cover this branch.",
-          "url": "https://github.com/sympoies/symphony-board/pull/2#discussion_r1",
-          "created_at": "2026-06-08T01:00:00.000Z",
-          "updated_at": "2026-06-08T01:10:00.000Z"
-        }
-      ],
-      "last_comment_at": "2026-06-08T01:10:00.000Z",
-      "last_seen_at": "2026-06-08T02:00:00.000Z"
-    }
-  ],
-  "activity_daily": {
-    "timezone": "UTC",
-    "from": "2025-02-01",
-    "to": "2026-06-08",
-    "total": 13781,
-    "by_kind": { "commit": 9200, "change_request": 1800, "review": 1400, "issue": 1381 },
-    "days": [
-      { "date": "2025-02-01", "count": 12, "by_kind": { "commit": 9, "review": 3 } }
-    ]
-  },
-  "repos": [
-    {
-      "source_id": "github:github.com",
-      "project_path": "sympoies/symphony-board",
-      "color": "#e0af68"
-    }
-  ],
-  "aggregates": [
-    {
-      "scope": "boardWindow",
-      "window": {
-        "kind": "active_since",
-        "basis": "item_updated_at",
-        "since": "2026-03-10T00:00:00.000Z",
-        "days": 90,
-        "edge_filter": null
-      },
-      "stats": {
-        "items": 42,
-        "by_state": { "open": 10, "closed": 32 },
-        "by_kind": { "issue": 36, "change_request": 6 },
-        "by_lifecycle": { "fulfilled": 5, "declared": 1 }
-      }
-    }
-  ],
-  "item_window": {
-    "scope": "boardWindow",
-    "window": {
-      "kind": "active_since",
-      "basis": "item_updated_at",
-      "since": "2026-03-10T00:00:00.000Z",
-      "days": 90,
-      "edge_filter": null
-    },
-    "primary_items": 42,
-    "edge_endpoint_items": 4,
-    "activity_target_items": 0,
-    "total_items": 1519,
-    "truncated": true
-  },
-  "repo_stats": [
-    {
-      "source_id": "github:github.com",
-      "project_path": "sympoies/symphony-board",
-      "items": 100,
-      "by_state": { "open": 12, "closed": 88 },
-      "by_kind": { "issue": 90, "change_request": 10 }
-    }
-  ],
-  "repo_metrics": [
-    {
-      "source_id": "github:github.com",
-      "project_path": "sympoies/symphony-board",
-      "repo_url": "https://github.com/sympoies/symphony-board",
-      "window": {
-        "kind": "time_range",
-        "basis": "repo_activity",
-        "from": "2026-06-01T00:00:00.000Z",
-        "to": "2026-06-08T23:59:59.999Z",
-        "bucket": "day"
-      },
-      "totals": {
-        "items_active": 12,
-        "items_opened": 3,
-        "items_closed": 2,
-        "change_requests_opened": 2,
-        "change_requests_closed": 1,
-        "change_requests_merged": 1,
-        "activities": 24,
-        "activity_score": 19,
-        "commits": 7,
-        "pushes": 3,
-        "comments": 5,
-        "reviews": 2,
-        "approvals": 1,
-        "edge_declared": 4,
-        "edge_fulfilled": 2,
-        "edge_broken": 1,
-        "by_item_state": { "open": 7, "closed": 4, "merged": 1 },
-        "by_item_kind": { "issue": 9, "change_request": 3 },
-        "by_activity_kind": { "commit": 7, "push": 3 },
-        "by_activity_action": { "committed": 7, "pushed": 3 },
-        "by_edge_type": { "closes": 7 },
-        "by_edge_lifecycle": { "declared": 4, "fulfilled": 2, "broken": 1 },
-        "by_review_state": { "approved": 1 },
-        "by_ci_state": { "passing": 1, "pending": 1 },
-        "by_merge_state": { "mergeable": 1, "blocked": 1 },
-        "by_label_scope": { "workflow": 2, "priority": 3 }
-      },
-      "series": [
-        {
-          "bucket_start": "2026-06-01T00:00:00.000Z",
-          "bucket_end": "2026-06-01T23:59:59.999Z",
-          "stats": { "...": "same shape as totals" }
-        }
-      ],
-      "top_actors": [
-        {
-          "actor": "dev-a",
-          "actor_key": "provider-user:github:github.com:dev-a",
-          "display_name": "dev-a",
-          "aliases": ["Gray Surf"],
-          "profile_url": "https://github.com/dev-a",
-          "activities": 8,
-          "commits": 3,
-          "items_opened": 1,
-          "change_requests_merged": 1
-        }
-      ],
-      "data_quality": {
-        "activity_available": true,
-        "observed_since": "2026-05-24T00:00:00.000Z",
-        "last_activity_at": "2026-06-07T08:50:00.000Z",
-        "notes": []
-      }
-    }
-  ],
-  "range_query": {
-    "kind": "time_range",
-    "timezone": "UTC",
-    "from": "2026-06-01T00:00:00.000Z",
-    "to": "2026-06-08T23:59:59.999Z"
-  }
+  "items": [ { "id": "github:github.com|ISSUE_1", "...": "ItemDTO" } ],
+  "edges": [ { "type": "closes", "from": "...", "to": "...", "...": "EdgeDTO" } ],
+  "activities": [ { "source_id": "...", "external_id": "...", "kind": "commit", "action": "committed", "occurred_at": "...", "...": "ActivityDTO" } ],
+  "review_threads": [ { "id": "github:github.com|PRRT_1", "...": "ReviewThreadDTO" } ],
+  "activity_daily": { "timezone": "UTC", "from": "2025-02-01", "to": "2026-06-08", "total": 0, "by_kind": {}, "days": [] },
+  "actor_directory": { "identities": [] },
+  "commit_file_stats": { "repos": [] },
+  "repos": [ { "source_id": "github:github.com", "project_path": "acme/api", "color": "#e0af68" } ],
+  "aggregates": [ { "scope": "global", "window": {}, "stats": {} } ],
+  "item_window": { "scope": "boardWindow", "window": {}, "primary_items": 0, "edge_endpoint_items": 0, "activity_target_items": 0, "total_items": 0, "truncated": false },
+  "repo_stats": [ { "source_id": "...", "project_path": "...", "items": 0, "by_state": {}, "by_kind": {} } ],
+  "repo_metrics": [ { "source_id": "...", "project_path": "...", "window": {}, "totals": {}, "series": [], "data_quality": {} } ],
+  "range_query": { "kind": "time_range", "timezone": "UTC", "from": "...", "to": "..." }
 }
 ```
 
-Top-level fields:
+| Field | Type | Schema Required | Emitted When | Since | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `contract_version` | `string` | Yes | Always | `1.0.0` | Semver `X.Y.Z`; consumers branch on major |
+| `generated_at` | `string` (date-time) | Yes | Always | `1.0.0` | ISO-8601 UTC emit timestamp |
+| `generator` | `string` | Yes | Always | `1.0.0` | `<name>/<root package.json version>` |
+| `timezone` | `string` | No | Always | `3.1.0` | Configured IANA zone (`"UTC"` default) |
+| `sync_run` | `SyncRunDTO` | No | Sync runner checkpoints | `4.10.0` | Omitted by standalone `emit` and `/api/range` |
+| `sources` | `SourceDTO[]` | Yes | Always | `1.0.0` | Source health and display color (`[]` if none) |
+| `items` | `ItemDTO[]` | Yes | Always | `1.0.0` | Bounded item set since `2.0.0`; see [Items](#items) |
+| `edges` | `EdgeDTO[]` | Yes | Always | `1.0.0` | Windowed relationships + pinned tracker edges |
+| `activities` | `ActivityDTO[]` | No | Always | `1.2.0` | Newest-first feed; 30-day window on static emit since `4.0.0` |
+| `review_threads` | `ReviewThreadDTO[]` | No | Always | `4.1.0` | Thread detail rows for loaded change requests |
+| `activity_daily` | `ActivityDailyDTO` | No | Always | `4.0.0` | Sparse daily counts; full history on static, in-range on `/api/range` |
+| `actor_directory` | `ActorDirectoryDTO` | No | Always | `4.7.0` | Canonical identity and bot map for `activities[].actor` |
+| `commit_file_stats` | `CommitFileStatsDTO` | No | File pass enabled or cached | `4.9.0` | Per-repo changed files/dirs; absent when unused |
+| `repos` | `RepoDTO[]` | No | Always | `1.1.0` | Sparse per-repo highlight colors (`[]` if none) |
+| `aggregates` | `AggregateDTO[]` | No | Always | `1.3.0` | Pre-computed totals over full live canonical set |
+| `item_window` | `ItemWindowDTO` | Yes* | Always | `2.0.0` | Primary window metadata and support counts |
+| `repo_stats` | `RepoStatsDTO[]` | Yes* | Always | `2.0.0` | Un-windowed live item counts per configured repo |
+| `repo_metrics` | `RepoMetricDTO[]` | No | Always | `2.2.0` | Window-scoped per-repo analytics |
+| `range_query` | `RangeQueryDTO` | No | `/api/range` only | `2.1.0` | Never emitted by static `emit` |
 
-- `contract_version`: semver. Consumers branch on major.
-- `generated_at`: emit time.
-- `generator`: producer name and version.
-- `timezone`: optional IANA timezone the producer buckets calendar days in
-  (from config; `"UTC"` when unset), added in `3.1.0`.
-- `sources`: source health and source display metadata.
-- `sync_run`: optional current-run source coverage, added in `4.10.0` (see Sync Checkpoints).
-- `items`: windowed normalized work items in contract v2.
-- `edges`: typed relationships whose endpoints are resolved by the v2 item
-  window whenever the endpoint belongs to a tracked item.
-- `activities`: optional developer-significant event feed, added in `1.2.0`. As
-  of `4.0.0` the static contract windows it to the last 30 days (see Activities).
-- `review_threads`: optional current provider review-thread detail rows, added
-  in `4.1.0` (see Activities).
-- `activity_daily`: optional pre-computed per-day/per-kind activity counts, added
-  in `4.0.0` (see Activity Daily). Emitted by both the static contract (over the
-  full canonical history) and `/api/range` (over the in-range activities).
-- `actor_directory`: optional identity and bot directory over the distinct
-  `activities[].actor` strings, added in `4.7.0` (see Activities).
-- `commit_file_stats`: optional per-repository aggregate of the files and
-  directories the emitted commit rows changed most, added in `4.9.0` (see
-  Commit File Stats).
-- `repos`: optional sparse per-repo display metadata, added in `1.1.0`.
-- `aggregates`: optional scope/windowed totals, added in `1.3.0`.
-- `item_window`: required v2 metadata describing the primary loaded item window.
-- `repo_stats`: required v2 full repo counts, independent of loaded item rows.
-- `repo_metrics`: optional window-scoped repo analytics rows, added in `2.2.0`.
-- `range_query`: optional metadata on read-only range API responses, added in
-  `2.1.0`.
+*\*`types.ts` marks `item_window` and `repo_stats` optional so pre-v2 fixtures still type-check; `contract.schema.json` requires both.*
 
-The producer currently emits `timezone`, `activities`, `review_threads`,
-`activity_daily`, `actor_directory`, `repos`, `aggregates`, `item_window`,
-`repo_stats`, and `repo_metrics` every time; array fields are empty when no
-rows apply. `commit_file_stats` is emitted only by a producer that collects
-per-commit files (see Commit File Stats). Consumers should still read older optional fields
-defensively as `env.activities ?? []`, `env.repos ?? []`,
-`env.aggregates ?? []`, and `env.repo_metrics ?? []`.
+Each `sources[]` row requires `source_id`, `kind` (open string, e.g. `github`, `gitlab`), and `host`, plus nullable `display_name`, `last_success_at` (date-time), `last_status` (`"ok" | "partial" | "error" | null`), and `color`.
+
+**Defensive consumer reads:** read optional fields as `env.timezone ?? "UTC"`, `env.sync_run`, `env.activities ?? []`, `env.review_threads ?? []`, `env.activity_daily`, `env.actor_directory`, `env.commit_file_stats`, `env.repos ?? []`, `env.aggregates ?? []`, `env.repo_metrics ?? []`, and `env.range_query`. Consumers must ignore unknown fields within a supported major.
 
 ## Refs
 
-Item and edge endpoints use a composite ref:
+Item, review-thread, and edge endpoint identifiers use a composite string ref (`^[^|]+\|.+$`):
 
 ```text
 <source_id>|<external_id>
 ```
 
-Rules:
-
-- `source_id` must not contain `|`.
-- split on the first `|` only.
-- do not parse `external_id`; GitLab ids contain characters such as `:` and `/`.
-
-## Items
-
-In contract v1, `items[]` contained every live provider-agnostic item row.
-Contract v2 intentionally changes that semantic: `items[]` is a bounded payload
-complete for `item_window` plus any older tracked item endpoints needed by
-emitted edges. This is a major-version change because consumers must no longer
-derive full totals, full repo inventory, or full historical Board cards from
-`items[]`.
-
-Consumers that need a full current open-work queue should use the operational
-`GET /api/actionable` surface instead of deriving it from `items[]`. That route
-reads the canonical store through the read-only API sidecar and is not part of
-this semver contract.
-
-Known `kind` values are `issue` and `change_request`, but the contract keeps
-`kind` as an open string.
-
-Important fields:
-
-- `id`: composite ref.
-- `source_id` / `external_id`: immutable source identity.
-- `project_path` / `iid`: mutable human metadata for display and search.
-- `body`: optional provider issue / PR/MR body text for detail views (4.5.0+).
-  Producers may cap very large bodies and append a visible truncation marker;
-  consumers should treat it as display text, not as an archival full-text copy.
-- `state`: normalized `open`, `closed`, or `merged`.
-- `state_raw`: provider state string for debugging/escape hatch.
-- `labels`: verbatim provider labels plus parsed `scope` for `scope::value`.
-- `review_state`, `ci_state`, `merge_state`: nullable provider-derived signals.
-- `review_threads`: for a `change_request`, `{ open, total }` resolvable review
-  threads (3.3.0+); `null` for issues and when a provider did not report it. A
-  point-in-time snapshot as of the item's last sync — like `ci_state`, NOT the
-  state at any one review event. See the review derivation note below.
-- `comments`: optional, nullable provider discussion comment count (4.6.0+).
-  GitHub change requests use `PullRequest.totalCommentsCount`, GitHub issues use
-  `Issue.comments.totalCount`, and GitLab items use `userNotesCount`.
-- `demand`: broader attention score; comments plus reactions/upvotes where the
-  provider supplies those signals. Use `comments.total` for provider-aligned
-  comment bubbles and `demand` for demand/attention ranking.
-- `last_seen_at`: latest successful observation in the canonical store.
-- `window_reasons`: v2 inclusion reasons. `primary` means the item belongs to
-  `item_window`; `edge_endpoint` means it is included to resolve an emitted edge
-  endpoint; `activity_target` means it is included to resolve an emitted review
-  activity's target change request and current review-thread state, or (4.8.2+)
-  the change request an emitted commit row names in `details.change_request`,
-  or (4.9.1+) the item any other emitted activity row names in `target_ref`;
-  `program_tracker` (4.8.0+) means it is an open program tracker labeled
-  `workflow::tracking`, which is emitted whatever the window (see Item Window).
-  A row can carry several reasons. Missing means "primary" when reading old v1
-  payloads.
-
-The TypeScript DTOs describe what the producer emits. The JSON Schema is the
-normative validation surface.
-
-## Edges
-
-`edges[]` contains typed relationships. For `closes`:
-
-- `from`: change request ref.
-- `to`: issue ref.
-- `from_state` and `to_state`: endpoint states observed/reconciled by sync.
-- `lifecycle`: `declared`, `fulfilled`, or `broken`.
-
-Non-`closes` edge types, such as `mentions` and `relates`, have
-`lifecycle: null`.
-
-A program tracker — an issue whose body has a `## Phase table` section with at
-least one valid row — reports the program's structure as two more types:
-
-- `parent`: `from` is the tracker issue, `to` is an issue named by a
-  phase-table row. Two rows that name the same issue give one edge.
-- `blocks`: `from` is the prerequisite issue, `to` is the issue that waits on
-  it, one edge per `· after` dependency between two rows. A row without an
-  issue ref is a gate (a release, a deploy, a decision): it is not an item, so a
-  dependency on a gate is emitted as a dependency on that gate's own
-  prerequisites, transitively.
-
-Both have `lifecycle: null`, and each relationship is emitted in that one
-direction only: the producer never also emits the inverse `child` or
-`blocked_by`. `from_state` / `to_state` are the endpoint states observed when
-the tracker was last synced; read an endpoint's current state from its
-`items[]` row. `from` is the source endpoint of the relationship, not
-necessarily the item that declared it: the tracker declares a `blocks` edge and
-is neither of its endpoints.
-
-A row produces no edge when the producer does not resolve its ref: the target
-does not exist, the sync token cannot read it, or it is in a repository the
-board does not track — only refs into the source's configured repositories are
-resolved. The producer also bounds one tracker: the first 500 rows of its phase
-table are read, its first 200 distinct refs are resolved, and it emits at most
-1,000 `blocks` edges, all in table order; anything beyond a bound is left out.
-A row removed from the tracker loses its edges at the next full sweep like any
-other relationship that disappeared.
-
-Edge type is an open string so providers can add relationship vocabulary without
-changing the major version when the shape stays the same.
-
-Version `4.7.3` is a clarification + producer-behavior patch: the GitHub
-producer now emits `parent` and `blocks` edges from program tracker phase
-tables. The shape is unchanged — edge `type` was already an open string — so v4
-consumers need no change; a consumer that draws unknown edge types generically
-starts showing them.
-
-In contract v2, `edges[]` is emitted for relationships touching the primary item
-window. The producer also includes tracked endpoint item rows for those edges so
-the UI graph can resolve nodes instead of treating known items as untracked
-refs. Relationships wholly outside the primary window are omitted from the
-payload, while their full lifecycle counts remain available through
-`aggregates[]`. The one exception is the program tracker pin (see Item Window):
-a pinned tracker's `parent` edges, and the `blocks` edges whose two endpoints
-are both children of pinned trackers, are always emitted.
-
-## Activities
-
-`activities[]` is a newest-first feed of developer-significant records, separate from `items[]`: an item is current state, an activity row is something that happened. The field list, how commit, review and comment rows are derived per provider, top-level `review_threads[]`, `actor_directory`, and the version notes for these fields (`3.2.1` to `4.9.1`) are in the [Activities reference](contract-activities-reference.md#activities).
-
-## Commit File Stats
-
-Version `4.9.0` is additive: the envelope may carry an optional `commit_file_stats`, which says per repository which files and directories the emitted commit rows changed most. The shape, the coverage fields, the `top_files` / `top_dirs` bounds and the commit-row rules are in [Commit File Stats](contract-activities-reference.md#commit-file-stats).
-
-## Activity Daily
-
-Version `4.0.0` added the optional top-level `activity_daily` aggregate: pre-computed per-day / per-kind activity counts spanning the **full** canonical activity history, because `4.0.0` windows the static `activities[]` to 30 days. The static contract buckets the full history, `/api/range` buckets only its in-range `activities[]`, and `GET /api/activity-daily` returns the full-history aggregate on its own. Fields and route behavior: [Activity Daily](contract-activities-reference.md#activity-daily).
-
-## Graph Neighborhood Query (operational, not contract)
-
-`GET /api/graph-neighborhood?ref=<item-ref>&depth=<1..5>&mentions=<direct|all>&scope=<neighborhood|program>` is the focused Graph
-view's canonical-history read. It is intentionally separate from
-`ContractEnvelope`: range and static envelopes stay bounded for normal pages,
-while a user can follow older relations wholly outside the loaded item window.
-It therefore has its own operational schema,
-`symphony-board-graph-neighborhood/1`, and does not carry or bump
-`contract_version`.
-
-The endpoint defaults to one hop and `mentions=all` for existing callers. The UI
-requests `mentions=all` so depth expands through mentions. It returns current
-live configured-repo data:
-
-- `focus_ref`, `requested_depth`, and `reached_depth`;
-- `nodes[]` with `ref`, shortest `hop`, and the resolved `ItemDTO` when tracked;
-- original directed `edges[]` for the induced neighborhood. All edges expand
-  through the requested depth in `all` mode; in `direct` mode, mentions incident
-  to the focus are hop-one leaves and do not expand;
-- `complete`, ordered `limit_reasons` (`depth`, `nodes`, `edges`), fixed limits,
-  and returned node/edge counts.
-
-Traversal treats edges as undirected only for neighborhood membership, retains
-their original direction in the response, and uses stable ordering so cycles
-and repeated reads are deterministic. The production bounds are depth 5, 200
-nodes, and 500 edges. Invalid/missing query parameters return `400`; an unknown
-focus returns `404`. Every request opens the configured canonical store
-read-only and closes it. Static/local-file clients cannot use this route and
-must clearly label their loaded one-hop fallback.
-
-`scope=program` (default `neighborhood`) returns a program tracker's program in
-the same response shape and under the same schema tag, so it adds a parameter
-and no field. It uses neither `depth` nor `mentions`, but both are still
-validated when present: `scope=program&depth=9` is `400`. The response holds:
-
-- the focus at hop 0 and its children — the targets of its `parent` edges — at
-  hop 1, with those `parent` edges;
-- every `blocks` edge into a child. The prerequisite is usually another child;
-  one outside the program is returned at hop 2, because it still decides
-  whether the child is blocked;
-- every `closes` edge into a child, with its change request at hop 2.
-
-It is a fixed two-hop projection: `requested_depth` is always `2`, which is how
-a client tells it from the answer of a server that does not know the parameter
-and returned an ordinary one-hop neighborhood. That check is reliable only when
-the caller omits `depth`: a server that ignores `scope` answers
-`scope=program&depth=2` with an ordinary two-hop neighborhood, which also
-reports `requested_depth: 2`. Mentions, relations, and the
-edges a child has out of the program are not part of it. An item without
-`parent` out-edges is returned alone (`200`, one node, no edges); an unknown
-focus is still `404`, and any other `scope` value is `400`.
-
-The 200-node / 500-edge bounds hold, and structure wins under them: children
-beyond the node bound are cut in ref order (`limit_reasons` gains `nodes`), then
-edges are kept as `parent`, `blocks` among children, `closes`, outside blockers
-(`edges`). An item past the children is returned only with an edge that reaches
-it. The read takes at most 2,000 edge rows per step (the tracker's, then its
-children's) before it keeps the program edge types, so mentions on a program's
-children cannot crowd out its structure; a step that hits that bound also
-reports `edges`. A static/local-file client
-derives the same scope from its loaded edges.
-
-## Aggregates
-
-Version `1.3.0` added optional `aggregates[]`. These rows provide
-server-computed totals for named scopes and windows. In v2 they are the
-authoritative way to read full totals because `items[]` and `edges[]` are
-windowed.
-
-Scopes use the same vocabulary as the UI:
-
-| Scope | Meaning |
-| --- | --- |
-| `global` | full canonical live totals for all items and edges |
-| `boardWindow` | Board item-window totals; items are selected by `updated_at` |
-| `graphWindow` | Graph overview totals; edges are selected by endpoint activity, and item total means rendered graph nodes |
-| `focus` | focus-local subgraph totals; schema-supported but not backend-emitted because focus target is viewer-local |
-
-Each aggregate has:
-
-- `scope`: one of the scope values above.
-- `window.kind`: `full`, `active_since`, or `focus`.
-- `window.basis`: the selection rule, such as `item_updated_at` for Board or
-  `edge_endpoint_updated_at` for Graph.
-- `window.since`: inclusive UTC cutoff for `active_since`, otherwise `null`.
-- `window.days`: preset length used to derive `since` from `generated_at`, or
-  `null` for full/custom rows.
-- `window.edge_filter`: `no_mentions`, `all`, or `null` when no edge filter
-  applies.
-- `stats`: total plus open string-keyed count maps:
-  `by_state`, `by_kind`, and `by_lifecycle`.
-
-The backend currently emits aggregates over the full canonical live set before
-v2 payload windowing:
-
-- `global` full aggregate over all canonical live items and edges.
-- `boardWindow` full plus `1w`, `2w`, `1mo`, and `3mo` active-since aggregates.
-- `graphWindow` full plus `1w`, `2w`, `1mo`, and `3mo` active-since aggregates
-  for the default overview edge filter (`edge_filter: "no_mentions"`).
-
-Viewer-local choices are not represented by backend aggregates. Source/repo
-visibility, search, facet filters, Graph relation type toggles, and focus targets are
-client display state; consumers should use a contract aggregate only when its
-scope/window/filter exactly matches the view. Local fallback computation from
-`items[]` and `edges[]` is only complete for windows inside `item_window`.
-
-## Item Window
-
-Version `2.0.0` added required `item_window` metadata and changed the payload to
-ship a bounded item set instead of every live item.
-
-The backend currently emits:
-
-- primary scope: `boardWindow`
-- basis: `item_updated_at`
-- preset: 90 days relative to `generated_at`
-- included rows: every item in that primary window, plus tracked endpoints of
-  every emitted relationship edge, plus the pinned program trackers (below)
-
-Fields:
-
-- `scope`: currently `boardWindow`.
-- `window`: the same window descriptor shape used by aggregate rows.
-- `primary_items`: number of loaded rows that belong to the primary window.
-- `edge_endpoint_items`: number of loaded rows outside the primary window that
-  exist to resolve emitted edge endpoints.
-- `activity_target_items`: optional number of loaded rows outside the primary
-  window that exist to resolve emitted review activity targets or (4.8.2+) the
-  change requests emitted commit rows name. When a row has
-  both `edge_endpoint` and `activity_target`, the counts are per reason.
-- `total_items`: full live canonical item count before windowing.
-- `truncated`: true when at least one live item row is omitted from `items[]`.
-
-Consumers should treat `items[]` as complete only for the primary window.
-Choosing a different Board, Graph, Activity, or Commits date range requires
-another payload such as `/api/range`; the static v2 contract cannot synthesize
-missing historical cards or events. Consumers can still show true full totals
-from `aggregates[]`.
-
-Version `4.8.0` added the program tracker pin, in the static contract and in
-`/api/range` alike. A pinned tracker is an item that meets all three
-conditions:
-
-- its `state` is `open`;
-- it carries the label `workflow::tracking` (exact name);
-- it has at least one live outgoing `parent` edge.
-
-The label is part of the rule, not a display convention. A `parent` edge comes
-from a phase table, which is issue text that anyone who can open an issue in a
-tracked repository controls, and the pin puts rows into every window and every
-range response. Only a triager can set a label, so an issue author cannot
-select what is pinned. An open issue with a phase table and no label still
-reports its `parent` / `blocks` edges (see Edges); it is simply not pinned.
-
-One projection pins at most 100 trackers: the 100 with the newest `updated_at`,
-ties broken by ascending `id`. The cap is a guard on payload size, not an
-expected limit; a tracker beyond it is emitted only under the ordinary window
-rules.
-
-A pinned tracker is always emitted, whatever the window or range:
-
-- its row carries `program_tracker` in `window_reasons`, in addition to any
-  other reason. Outside the window it has no `primary` reason, so it is not a
-  primary Board item; being an edge endpoint it also carries `edge_endpoint`
-  and counts in `edge_endpoint_items`.
-- its `parent` edges, and the `blocks` edges whose two endpoints are both
-  children of pinned trackers, are emitted with it. The children therefore
-  arrive as `edge_endpoint` rows, exactly as they do for a tracker inside the
-  window; a child that is a change request brings its `review_threads[]` rows
-  like any other emitted change request.
-- nothing else is pinned: a closed tracker appears only when the window selects
-  it, and a `closes` edge into a child is emitted only under the ordinary
-  window rules. A consumer deriving "a change request is open for this child"
-  sees only the change requests the window loaded.
-- `primary_items`, `aggregates[]`, `repo_stats[]`, and `repo_metrics[]` are
-  unchanged by the pin: they are computed from the window or the full live set,
-  never from the emitted support rows.
-
-This is a **minor** bump: a new value on an existing array field, no field
-added or removed. A consumer that only tests for `primary` keeps working and
-simply does not list the pinned trackers. Consumers that branch on
-`window_reasons` should ignore an unrecognized value rather than rejecting the
-row or the payload.
-
-## Range Query
-
-Version `2.1.0` added optional `range_query` metadata for read-only API
-responses. The static `emit` path usually omits it. `GET /api/range` returns the
-same contract envelope shape, with `range_query` set to:
-
-- `kind: "time_range"`
-- `timezone`: the configured IANA zone (`"UTC"` when unset; equals the
-  envelope-level `timezone`). Relaxed from the `"UTC"` literal in `3.1.0`.
-- `from`: inclusive timestamp for the selected date's start, expanded at this
-  zone's day boundary
-- `to`: inclusive timestamp for the selected date's end, expanded at this zone's
-  day boundary
-
-Version `4.11.0` added an opt-in `view` query parameter. Omitted, the response
-is the complete range shape described below, byte-for-byte what earlier
-clients receive. `GET /api/range?from=…&to=…&view=commits` returns the same
-envelope with a slimmer projection and `range_query.view: "commits"`:
-
-- `activities[]` keeps only `kind: "commit"` rows.
-- `items[]` keeps only the items those commit rows name in
-  `details.change_request.ref`, without `body`; `item_window` and each item's
-  `window_reasons` still describe the complete range projection.
-- `edges[]` and `review_threads[]` are empty.
-- Everything computed over the range (`activity_daily`, `actor_directory`,
-  `commit_file_stats`, `repo_metrics[]`, `repo_stats[]`, `aggregates[]`) is
-  derived from the complete in-range rows, so it reconciles with the default
-  shape.
-
-An unknown `view` value is a `400`. The Commits page requests this view because
-the other activity kinds, items, and review threads dominate a long range's
-payload and the page never reads them; a page that needs the complete shape
-requests it without `view`.
-
-The range response is a projection, not a second schema:
-
-- primary Board items are selected by `items[].updated_at` inside
-  `[from, to]`.
-- edges are included when they touch a primary item or when a tracked endpoint
-  was updated inside the range, so Graph can use the same selected range.
-- tracked edge endpoints are included in `items[]` with
-  `window_reasons: ["edge_endpoint"]` when they are outside the primary item
-  set.
-- pinned program trackers — open, labeled `workflow::tracking`, with a
-  `parent` edge, at most 100 — are included whatever the range, with
-  `program_tracker` in `window_reasons`, their `parent` edges, and the `blocks`
-  edges whose two endpoints are both children of pinned trackers (4.8.0+; see
-  Item Window).
-- in-range review activity targets are included in `items[]` with
-  `window_reasons: ["activity_target"]` when they are outside the primary item
-  set, so unresolved-review filters can read the target change request's current
-  `review_threads` summary without treating the row as an edge endpoint.
-- the change requests in-range commit rows name in `details.change_request`
-  (4.8.2+) are included the same way, so a consumer can show the change request
-  a commit belongs to.
-- the item any other in-range row names in `target_ref` (4.9.1+) is included
-  the same way: a comment's issue or change request, or the item an
-  `opened` / `closed` / `merged` row is about.
-- `activities[]` is filtered by `occurred_at` inside `[from, to]`.
-- `aggregates[]` is populated in range responses from the full live item/edge
-  set (the same computation the static contract uses), so a windowed board keeps
-  working stat bars; consumers may still compute scoped visible stats locally.
-- `activity_daily` is populated in range responses, bucketing the in-range
-  `activities[]` above (see Activity Daily).
-- `repo_stats[]` remains the full canonical repo inventory (over configured
-  repos; see Config-Gated Projection), not only loaded range rows.
-
-The API validates the date query and opens SQLite read-only; it is not a writer
-and does not mutate sync state.
+- `source_id` must never contain `|`.
+- Split on the **first** `|` only.
+- Do not parse `external_id`; GitLab global IDs contain `:` and `/`.
 
 ## Timezone
 
-Version `3.1.0` added the optional top-level `timezone` field and relaxed
-`range_query.timezone` from the `"UTC"` literal to any string. The producer
-reads `timezone` from config (`config/sources.json`); it defaults to `"UTC"`
-when unset and accepts any IANA zone name (e.g. `"Asia/Taipei"`).
+Top-level `timezone` is the configured IANA zone (default `"UTC"`). Absolute timestamps (`generated_at`, `updated_at`, `occurred_at`, etc.) remain ISO-8601 UTC; only calendar bucketing honors `timezone`:
 
-This is the zone the calendar-day boundaries are bucketed in:
-
-- the UI's `today` / `this week` presets and the activity-heatmap day cells use
-  it instead of UTC, so a viewer's local late-night activity lands in the
-  expected day;
-- `GET /api/range` expands the `from` / `to` date query at this zone's day
-  boundaries (00:00 / 23:59:59.999 local), so server-side windowing matches the
-  zoned preset the UI computed;
-- `repo_metrics[].series` buckets align to this zone's calendar days (added in
-  `3.1.1`): a `day`/`week`/`month` bucket starts at a local midnight, and the
-  sub-day `2h`/`4h`/`6h` widths (added in `3.5.0`) start at the zone's local
-  even-hour boundaries (00:00, 02:00, …), so intraday buckets follow the viewer's
-  clock rather than straddling UTC hours.
-
-`3.1.0` is a **minor** bump: `timezone` is a new optional top-level field old
-consumers ignore, and the `range_query.timezone` relaxation breaks no consumer
-(none constrains the value). A consumer reading a pre-`3.1.0` contract reads a
-missing `timezone` as `"UTC"`. `3.1.1` is a **patch**: it only re-aligns the
-`repo_metrics[].series` bucket boundaries to the already-declared `timezone`;
-the shape is unchanged and the default-UTC bucketing is identical to before.
-Absolute-instant fields (`generated_at`, `updated_at`, `occurred_at`, …) stay
-UTC ISO-8601; only calendar-day bucketing honors the zone.
-
-## Repo Stats
-
-Version `2.0.0` added required `repo_stats[]` because Settings repo inventory
-cannot be derived from a windowed item payload.
-
-Each row is keyed by `(source_id, project_path)` and contains:
-
-- `items`: full live item count for that repo.
-- `by_state`: full item counts by normalized state.
-- `by_kind`: full item counts by kind.
-
-"Full" here means un-windowed (every live item, not just the board window), not
-un-filtered: as of `4.2.1` `repo_stats[]` is the full live count over the
-**configured** repos only (see Config-Gated Projection).
+- UI `today` / `this week` presets and heatmap day cells align to this zone.
+- `GET /api/range` expands `from` / `to` dates to local day boundaries (`00:00:00.000` / `23:59:59.999`).
+- `activity_daily` groups events by local `YYYY-MM-DD` day.
+- `repo_metrics[].series` starts `day`/`week`/`month` buckets at local midnight and sub-day `2h`/`4h`/`6h` buckets at local even-hour boundaries.
 
 ## Config-Gated Projection
 
-Version `4.2.1` makes config the source of truth for *what the contract
-surfaces*. The producer hands the builder the configured
-`(source_id, project_path)` set from `config/sources.json`; any source, repo,
-item, edge, or activity that config no longer declares is omitted from every
-contract surface — `sources[]`, `repo_stats[]`, `repo_metrics[]`, `items[]`,
-`edges[]`, and `activities[]` — on the static contract, `GET /api/range`, and
-the review-candidates discovery surface.
+Config (`config/sources.json`) is the source of truth for what is surfaced. Any source or `(source_id, project_path)` absent from config is omitted at emit time from every contract surface on both static emits and `/api/range` (as well as review-candidates discovery):
 
-This is a producer behavior change, not a schema change (no field is added,
-removed, or repurposed), hence a **patch** bump like `3.1.1`: the shape is
-identical and a consumer that reads the same envelope keeps working — it simply
-sees fewer rows when config is narrowed. Two properties follow:
+`sources[]`, `repos[]`, `repo_stats[]`, `repo_metrics[]`, `items[]`, `edges[]`, `activities[]`, `review_threads[]`, `activity_daily`, `actor_directory`, and `commit_file_stats`.
 
-- It is computed at emit time and never persisted (like colors / identities).
-  The canonical store keeps every row of a removed source/repo, so re-adding it
-  to config makes its already-synced history reappear with no re-sync — there is
-  still no purge (see DESIGN.md "Removal semantics").
-- A disabled source (`"enabled": false`) stays declared in config and therefore
-  keeps appearing; only ABSENCE from config hides a source or repo.
-
-## Repo Metrics
-
-Version `2.2.0` added optional `repo_metrics[]` for the Repo Analytics page and external consumers that need per-repo trends. Each row is keyed by `(source_id, project_path)` like `repo_stats[]`, but it is scoped to one time window and must not be used as full inventory; `repo_stats[]` is the full inventory over the configured repos (see Config-Gated Projection). A row carries `repo_url`, `window`, `totals`, `series[]`, `top_actors[]` and `data_quality`. Their definitions, the actor identity rules and the version notes are in the [Repo Metrics reference](contract-repo-metrics-reference.md#repo-metrics).
+- Gating is emit-time only; the canonical store retains removed sources/repos, so re-adding them to config restores their history without re-syncing (see `docs/DESIGN.md`).
+- A disabled source (`"enabled": false`) remains declared in config and keeps appearing; only absence from config hides a source or repo.
 
 ## Display Metadata
 
-Version `1.1.0` added display colors:
+Display colors come from config (`sources[].color` and sparse `repos[]` rows with required `source_id`, `project_path`, `color`). They are never stored in the canonical store and can be changed by re-emitting without re-fetching.
 
-- `sources[].color`: optional source-level highlight color or `null`.
-- `repos[]`: sparse per-repo highlight colors keyed by
-  `(source_id, project_path)`.
+- Accepted formats: `#rgb` and `#rrggbb`. Consumers should re-validate before using in CSS.
+- UI precedence: `browser repo override -> repos[] color -> sources[].color -> no highlight`.
 
-Colors are config-derived display metadata:
+## Items
 
-- accepted forms are `#rgb` and `#rrggbb`
-- read by `emit` from `config/sources.json`
-- not stored in SQLite
-- safe to change by re-emitting the contract; no provider re-fetch is required
+`items[]` is a **bounded** payload (since `2.0.0`): complete for `item_window`, plus support rows for emitted edge endpoints, activity targets, and pinned program trackers. Do not derive full totals, full repo inventory, or a complete open-work queue from `items[]` — use `aggregates[]`, `repo_stats[]`, or the operational `GET /api/actionable` endpoint.
 
-The UI resolves colors in this order:
+Schema-required fields: `id`, `source_id`, `kind`, `state`, `url` (the producer always emits all non-additive fields; `types.ts` marks only `body`, `review_threads`, `comments`, and `window_reasons` optional).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | `Ref` | Composite immutable identity `<source_id>\|<external_id>` |
+| `source_id` | `string` | Source identifier |
+| `external_id` | `string` | Provider immutable global ID |
+| `kind` | `string` | Open vocabulary; known values: `issue`, `change_request` |
+| `project_path` | `string \| null` | Mutable repo/project display path |
+| `iid` | `integer \| null` | Mutable per-project number |
+| `url` | `string` | Provider web URL |
+| `title` | `string \| null` | Item title |
+| `body` | `string \| null` | Optional (`4.5.0+`). Bounded display text (GitHub `body`, GitLab `description`); may end with a truncation marker |
+| `state` | `ItemState` | `"open" \| "closed" \| "merged"` (`merged` for `change_request` only) |
+| `state_raw` | `string \| null` | Raw provider state string |
+| `state_reason` | `string \| null` | e.g. `completed`, `not_planned`, `duplicate`, or `null` |
+| `is_draft` | `boolean \| null` | Draft status |
+| `author` | `string \| null` | Author display string |
+| `created_at` | `string \| null` | ISO-8601 UTC date-time |
+| `updated_at` | `string \| null` | ISO-8601 UTC date-time |
+| `closed_at` | `string \| null` | ISO-8601 UTC date-time |
+| `merged_at` | `string \| null` | ISO-8601 UTC date-time |
+| `labels` | `LabelDTO[]` | `{ name, scope, color }`; `name` verbatim, `scope` parsed from `scope::value` |
+| `review_state` | `ReviewState \| null` | `"approved" \| "changes_requested" \| "review_required" \| null` |
+| `ci_state` | `CiState \| null` | `"passing" \| "failing" \| "pending" \| "none" \| null` |
+| `merge_state` | `MergeState \| null` | `"mergeable" \| "conflicting" \| "blocked" \| "unknown" \| null` |
+| `review_threads` | `{ open, total } \| null` | Optional (`3.3.0+`). Resolvable thread counts for `change_request` as of last sync; `null` for issues/unreported |
+| `comments` | `{ total } \| null` | Optional (`4.6.0+`). Provider-native comment count (GitHub PR `totalCommentsCount`, issue `comments.totalCount`; GitLab `userNotesCount`) |
+| `milestone` | `string \| null` | Milestone name |
+| `demand` | `integer \| null` | Broader attention score (comments + reactions/upvotes where available) |
+| `last_seen_at` | `string \| null` | Latest successful observation in the canonical store |
+| `window_reasons` | `ItemWindowReason[]` | Optional. One or more of `primary`, `edge_endpoint`, `activity_target`, `program_tracker` |
+
+- `review_threads` is a point-in-time snapshot as of the item's last sync (like `ci_state`), not per-event state. GitHub paginates `PullRequest.reviewThreads.isResolved` to completion (leaving the sweep partial on failure/cap); GitLab computes `open = resolvableDiscussionsCount - resolvedDiscussionsCount`.
+- Use `comments.total` for provider-aligned comment bubbles and `demand` for attention ranking.
+- Ignore unrecognized `window_reasons` values. On legacy pre-v2 payloads, missing `window_reasons` means `primary`.
+
+## Edges
+
+Schema-required fields: `type`, `from`, `to`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `type` | `string` | Open vocabulary: `closes`, `relates`, `mentions`, `parent`, `blocks` (and never-emitted inverses `child`, `blocked_by`) |
+| `from` | `Ref` | Source endpoint (not necessarily the item declaring the edge) |
+| `to` | `Ref` | Target endpoint |
+| `from_state` | `ItemState \| null` | Endpoint state observed/reconciled at sync |
+| `to_state` | `ItemState \| null` | Endpoint state observed/reconciled at sync |
+| `lifecycle` | `EdgeLifecycle \| null` | `"declared" \| "fulfilled" \| "broken"` for `closes`; `null` for all other types |
+
+- **`closes`**: `from` is a change request, `to` is an issue. `declared` = unresolved; `fulfilled` = change request merged and target closed; `broken` = change request closed unmerged.
+- **Program tracker edges** (from an issue whose body has a `## Phase table` with at least one valid row, emitted in one direction only):
+  - `parent`: `from` is the tracker issue, `to` is an issue named by a row (deduplicated per issue).
+  - `blocks`: `from` is the prerequisite issue, `to` is the waiting issue, per `· after` dependency. A row without an issue ref is a gate; dependencies on a gate resolve transitively to the gate's own prerequisites. Read current endpoint state from `items[]`, as `from_state`/`to_state` reflect the tracker's last sync.
+  - Only refs in the source's configured repositories resolve. Per-tracker bounds (in table order): first 500 phase-table rows read, first 200 distinct refs resolved, at most 1,000 `blocks` edges emitted. Removed rows drop their edges on the next full sweep.
+- **Windowing**: `edges[]` emits relationships touching the primary item window, plus tracked endpoint rows in `items[]` (`edge_endpoint`). Exception: a pinned program tracker's `parent` edges and `blocks` edges between two children of pinned trackers are always emitted. Full lifecycle counts live in `aggregates[]`.
+
+## Activities
+
+See the [activities reference](contract-activities-reference.md) for provider mappings, review threads and actor identity.
+
+`activities[]` is a newest-first feed of events (separate from current item state). Static `contract.json` windows `activities[]` to the **trailing 30 days** anchored to `generated_at` (since `4.0.0`); use `activity_daily` for trailing-12-month history or `GET /api/range` for wider raw spans. Row identity is the composite `source_id|external_id` (`id` and `summary` were removed in `4.0.0`).
+
+Schema-required fields: `source_id`, `external_id`, `kind`, `action`, `occurred_at`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `source_id` | `string` | Source identifier |
+| `external_id` | `string` | Provider event ID or stable derived ID |
+| `kind` | `string` | Open vocabulary: `issue`, `change_request`, `commit`, `push`, `branch`, `tag`, `repository`, `review`, `comment`, … |
+| `action` | `string` | Open vocabulary: `opened`, `closed`, `merged`, `committed`, `pushed`, `force_pushed`, `created`, `deleted`, `approved`, `changes_requested`, `reviewed`, `dismissed`, `commented`, … |
+| `project_path` | `string \| null` | Mutable repo/project display path |
+| `target_kind` | `string \| null` | Target object kind when known |
+| `target_ref` | `Ref \| null` | Immutable composite ref when targeting a tracked item |
+| `target_iid` | `integer \| null` | Target per-project number |
+| `title` | `string \| null` | Display title; falls back to target item's title when unstored |
+| `url` | `string \| null` | Primary provider link (`null` when intentionally unlinked; no `target_url`) |
+| `actor` | `string \| null` | Raw actor display string |
+| `occurred_at` | `string` | ISO-8601 UTC event timestamp |
+| `details` | `object \| null` | Open provider-specific JSON object (common keys below) |
+| `first_seen_at` | `string \| null` | ISO-8601 UTC first observation |
+| `last_seen_at` | `string \| null` | ISO-8601 UTC latest observation |
+
+Common optional `details.*` keys:
+
+| Key | Applies To | Semantics |
+| --- | --- | --- |
+| `sha` | `commit` | Full commit SHA |
+| `message`, `body` | `commit` | Commit subject and optional message body |
+| `branch`, `ref` | `commit` | Primary branch/ref (default branch whenever reachable from it) |
+| `branches`, `refs` | `commit` | Full branch/ref membership when reachable from multiple branches (default first, side branches alphabetical) |
+| `additions`, `deletions` | `commit` | Whole non-negative line counts, emitted as a pair or absent. Absent = unknown (render as unknown, not `0`) or **merge commit** (omitted to avoid double-counting against first parent) |
+| `merge` | `commit` | `true` for commits with >1 parent; absent otherwise (never `false`). Distinguishes merges from unreadable counts (no backfill for pre-`4.8.1` rows) |
+| `default_branch` | `commit` | Repo's default branch as of the storing sweep; absent = unknown (not "side branch") |
+| `change_request` | `commit` | Three-state PR/MR link: `{ ref, iid }` found, `null` looked up and none, absent = unknown (never read absent as `null`) |
+| `actor_avatar_url` | Supported events | Absolute HTTP(S) avatar URL when the provider links the matching actor account |
+| `actor_profile_url` | Supported events | Provider-reported actor profile URL (e.g. GitHub review/comment author, including `/apps/<slug>` for App bots) |
+| `node_id` | GitHub review comment | Matches `review_threads[].comments[].id` |
+
+- **Commit feed**: covers the default branch plus live side branches discovered via push events, merged per SHA into one row. Branch membership reflects the last sweep that read the commit.
+- **`details.change_request` lookup** (best effort; failures never mark a sweep incomplete, and a later upsert with a failed lookup drops an earlier link until re-read):
+  - **GitHub**: rides on the existing GraphQL line-count query (merges included), checks up to 3 PRs, accepts only same-repo PRs (preferring merge commit match, then merged). Emits `{ ref, iid }` or `null` on success; absent on failure or if >3 PRs with none in-repo. Imported history reports `null`.
+  - **GitLab**: one merged-MR listing per project per sweep (bounded to 1 day before the oldest default-branch commit being stored), matching merge, squash, and head commits. Emits `{ ref, iid }` or absent — never `null`.
+- **URLs**: set only when reliable (item pages, commits, repos, branch/tag refs, push compare or fallback commit). GitHub comments link to `html_url`; GitLab comments stay `null` unless normalized.
+- **Comment targets & titles (`4.9.1+`)**: GitLab sets `target_ref` in `normalize` from `note.noteable_id` / `target_id` (commit comments and pushes have none). GitHub REST comments lack a node ID, so `emit` resolves `(source, project_path, target_kind, target_iid)` against a unique live item and emits its immutable ref (`null` if renamed, deleted, or ambiguous). Rows with a target and no stored title inherit the target's title. Comment bodies are never emitted in `activities[]`; match GitHub `details.node_id` or GitLab `url` `#note_<id>` against `review_threads[].comments[].id`.
+- **Review activities (`kind: "review"`)**: GitHub emits one row per submitted PR review dated by `submittedAt` (`approved`, `changes_requested`, `reviewed`, `dismissed`; `PENDING` skipped). GitLab emits one `review`/`approved` row per `MergeRequest.approvedBy` dated by `merged_at ?? updated_at` (approximate). Counting `approvedBy` (not the `approved` boolean) avoids vacuous approvals on MRs without approval rules.
+
+## Review Threads
+
+Top-level `review_threads[]` (`4.1.0+`) is the current provider review-thread inbox for loaded change requests (filtered to the same item projection as `items[]` on both static and `/api/range` emits).
+
+Schema-required fields: all except `last_comment_at`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id`, `source_id`, `external_id` | `Ref`, `string`, `string` | Provider thread identity |
+| `project_path` | `string \| null` | Repository display path |
+| `target_ref`, `target_iid` | `Ref`, `integer \| null` | Owning change request |
+| `title`, `url` | `string \| null` | Owning title and thread URL |
+| `is_resolved`, `is_outdated` | `boolean`, `boolean \| null` | Current resolution and outdated state |
+| `resolved_by` | `string \| null` | Resolver display string |
+| `path`, `line`, `start_line` | `string \| null`, `integer \| null` | Diff location metadata |
+| `comments_total` | `integer` | Total comments in the thread |
+| `comments` | `ReviewThreadCommentDTO[]` | Preview capped to the **oldest** comments: `{ id, author, avatar_url?, body, url, created_at, updated_at }` (all required except optional nullable `avatar_url`, `4.2.0+`) |
+| `last_comment_at` | `string \| null` | Optional (`4.3.0+`). True newest-comment instant independent of preview cap; prefer for recency sorting, falling back to `comments[]` then `last_seen_at` |
+| `last_seen_at` | `string \| null` | Latest observation timestamp |
+
+GitHub reads `PullRequest.reviewThreads` (`avatarUrl` for avatars, `comments(last:1)` for `last_comment_at`). GitLab reads the MR Discussions REST API for **resolvable** discussions only, resolving relative `avatar_url` values against the source host.
+
+## Actor Directory
+
+`actor_directory` (`4.7.0+`) maps raw `activities[].actor` strings to canonical identities and flags bots, using the same `actor_key` grouping, config `identities[]`, deterministic display-name selection, and bot/exclusion rules as `repo_metrics[].top_actors` (since `actor_key` is not emitted on `ActivityDTO`).
+
+Shape: `{ identities: Array<{ name: string, actors: string[], bot: boolean }> }`.
+
+- **Grouping**: identities are joined **only** by the stored `actor_key` (so two name spellings sharing an `email:<hash>` merge with no config) and explicit config `identities[]` (bridging different keys). The producer never guesses a merge from a shared display string (e.g. `root`, `Ubuntu`); under-merging is deliberate and resolved by adding the facet to `identities[]`.
+- **Addressable set**: `actors[]` contains every distinct raw `activities[].actor` resolving to the identity plus `name` itself (so a config-declared `name` may not appear in `activities[]`). Only non-empty display strings are published; opaque keys are never emitted.
+- **Contested strings**: each raw actor string resolves to **at most one** identity. A string held by multiple identities is published under none of them (consumers rank it on its own), except when it is exactly one declared identity's `name`. Two config identities declared with the same `name` and observed only under that string publish neither. An identity with no remaining uncontested strings is omitted.
+- **Keyless backfill fold**: a group whose rows carry no stored `actor_key` (pre-backfill rows) folds into the **single** stored identity sharing that display string, contributing its bot marker. If multiple stored identities share the string, it is contested and not folded.
+- **Bot flag**: `bot` is `true` for auto-detected service accounts (GitHub `[bot]` suffix, GitLab `project_`/`group_<id>_bot_…`) or `exclude_actors[]` matches. A merged identity is a bot only when **every** facet is bot-marked. Hide bots from rankings only; keep their rows in totals.
+- **Ordering**: `identities` is sorted by `name` and each `actors[]` is sorted.
+
+## Commit File Stats
+
+[Field examples and limits](contract-activities-reference.md#commit-file-stats)
+
+`commit_file_stats` (`4.9.0+`) is an optional per-repository aggregate of the files and directories changed most by **non-merge** commits in the emitted `activities[]` (trailing 30 days on static emit, requested span on `/api/range`). Merge commits are excluded to avoid double-counting against the first parent. Only paths and line counts are aggregated; patch text is never stored.
+
+- **Envelope shape**: `{ repos: RepoCommitFileStatsDTO[] }`, one entry per repo with at least one non-merge commit in the window, sorted by `(source_id, project_path)`.
+- **Repo fields**: `source_id`, `project_path`, `commits` (non-merge commits in window), `scanned` (subset with a file list), `truncated` (scanned commits whose file list the provider capped), `files` (total distinct paths touched), `top_files` (max 20), `top_dirs` (max 12). Because file data catches up over bounded sweep passes, rankings cover only `scanned` commits.
+- **Entry fields** (`top_files` / `top_dirs`): `path`, `commits`, `additions`, `deletions`, `authors`, `shas`.
+  - Ordered by `commits` desc, then `additions + deletions` desc, then `path` asc.
+  - Directories are at most the first two path segments ending in `/` (`./` for repo root) and count each commit once regardless of how many files inside it the commit touched.
+  - `authors` counts distinct raw canonical-store `actorKeys` (falling back to `activity.actor?.trim()`). Unlike `repo_metrics[].top_actors`, `buildCommitFileStats` does **not** apply config `identities[]` merges or `exclude_actors` bot filtering.
+  - `shas` holds up to 100 newest-first 12-character prefixes of `activities[].details.sha`; `commits` is the full count.
+- **Absence vs empty**: omitted when no enabled source runs the file pass **and** the store holds no file lists for the window. Present with `scanned: 0` means collection is active (or another source/cached file list triggered emission) and those commits are not scanned yet.
+- Consumers can merge `top_files`/`top_dirs` across visible repos, but cannot re-rank for a subset of commits (e.g. one author or branch).
+
+## Activity Daily
+
+[Daily buckets and read endpoint](contract-activities-reference.md#activity-daily)
+
+`activity_daily` (`ActivityDailyDTO`, `4.0.0+`) provides sparse per-day, per-kind activity counts so the trailing-12-month Activity Overview renders without fetching unbounded raw `activities[]`.
+
+- **Scope difference**:
+  - Static `contract.json` buckets the **full canonical activity history** for configured repos (`total` matches that full count).
+  - `GET /api/range` buckets all in-range activities, including non-commit events when `view=commits`.
+- **Fields**: `timezone` (matches envelope), `from` / `to` (`YYYY-MM-DD`; `to` is `generated_at`'s local calendar day, `from` is the earliest active day or `to` when empty), `total` (sum of all bucket counts), `by_kind` (open count map matching sum of `days[].by_kind`), and `days[]` (ascending, sparse — zero-count days omitted; each `{ date, count, by_kind }`). Align trailing-window rendering to `to` / `generated_at`, not the viewer's wall clock.
+
+### `GET /api/activity-daily`
+
+The read-only API sidecar and standalone `app-server` serve the full-history aggregate directly from the emitted `contract.json` (no store query):
 
 ```text
-browser repo override -> repos[] color -> sources[].color -> no highlight
+GET /api/activity-daily  ->  { "activity_daily": ActivityDailyDTO | null }
 ```
 
-The UI validates colors again before using them in CSS.
+Windowed clients using `/api/range` fetch this route to keep the trailing-12-month overview full. Returns `null` on pre-`4.0.0` contracts and `404` before the first emit.
 
-Version `1.2.0` added optional top-level `activities[]`.
+## Aggregates
 
-Version `2.2.1` is a clarification + producer-behavior patch: the producer now
-ingests review activity (`kind: "review"`) from GitHub PR reviews and GitLab MR
-approvers, and the `reviews` / `approvals` repo metrics are documented as
-activity-event counts (see Activities and Repo Metrics). The shape is unchanged
-— `review` is existing open `kind` vocabulary and `reviews` / `approvals` are
-existing integer fields — so v2 consumers need no change.
+`aggregates[]` (`1.3.0+`) holds authoritative pre-computed totals over the full live canonical set (for configured repos) before item windowing.
+
+| Scope | Meaning |
+| --- | --- |
+| `global` | Full canonical live totals for all items and edges |
+| `boardWindow` | Board item-window totals; selected by `item_updated_at` |
+| `graphWindow` | Graph overview totals; selected by `edge_endpoint_updated_at`, `stats.items` = rendered graph nodes |
+| `focus` | Focus-local subgraph totals; schema-supported, never backend-emitted |
+
+Each row has `scope`, `window` (`{ kind: "full" | "active_since" | "focus", basis, since, days, edge_filter: "all" | "no_mentions" | null }`), and `stats` (`{ items, by_state, by_kind, by_lifecycle }`, with open count maps).
+
+Backend emits: `global` (`full`), `boardWindow` (`full` + `1w`, `2w`, `1mo`, `3mo`), and `graphWindow` (`full` + `1w`, `2w`, `1mo`, `3mo` with `edge_filter: "no_mentions"`). Use a row only when its scope, window, and edge filter exactly match the view; local computation from `items[]` is complete only inside `item_window`.
+
+## Item Window
+
+`item_window` describes the bounded `items[]` payload. Static emits use `scope: "boardWindow"`, `basis: "item_updated_at"`, and a **90-day** `active_since` preset relative to `generated_at`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `scope` | `"boardWindow"` | Primary window scope |
+| `window` | `AggregateWindowDTO` | Window descriptor |
+| `primary_items` | `integer` | Loaded rows belonging to the primary window |
+| `edge_endpoint_items` | `integer` | Loaded rows outside the primary window included for emitted edge endpoints |
+| `activity_target_items` | `integer` | Optional (`4.4.0+`). Loaded rows outside the primary window included to resolve **any** in-range activity's `target_ref` (`4.9.1+`) or commit `details.change_request` (`4.8.2+`). Emitted as `0` on static/full projections |
+| `total_items` | `integer` | Full live canonical item count before windowing |
+| `truncated` | `boolean` | `true` when at least one live item is omitted from `items[]` |
+
+Counts for `edge_endpoint_items` and `activity_target_items` are per reason when a row carries both.
+
+**Program tracker pin (`4.8.0+`, static and `/api/range`):** an item is pinned when **all three** hold: `state === "open"`, exact label `workflow::tracking` (triager-controlled gate so arbitrary issue authors cannot pin rows), and at least one live outgoing `parent` edge. At most **100** trackers are pinned per projection (newest `updated_at`, ties broken by ascending `id`).
+
+- Pinned trackers are always emitted with `program_tracker` in `window_reasons`. Outside the primary window they do **not** get `primary` (and do not count in `primary_items`); as endpoints of emitted edges they also carry `edge_endpoint` and count in `edge_endpoint_items`.
+- Their `parent` edges and `blocks` edges whose two endpoints are both children of pinned trackers are always emitted (bringing children as `edge_endpoint` rows and their `review_threads[]`).
+- Closed trackers and `closes` edges into children are **not** pinned. `primary_items`, `aggregates[]`, `repo_stats[]`, and `repo_metrics[]` are unaffected by the pin.
+
+## Range Query
+
+`GET /api/range` returns the same `ContractEnvelope` shape with `range_query` set to `{ kind: "time_range", timezone, from, to }` (inclusive UTC timestamps expanded at `timezone`'s day boundaries). Static `emit` **never** emits `range_query`. The handler validates the query and opens the configured canonical store read-only.
+
+The Commits page adds `&view=commits` to the date query (`4.11.0`). The response
+sets `range_query.view` to `"commits"`, keeps only commit activities and the
+items named by their `details.change_request.ref` without `body`, and returns
+empty `edges[]` and `review_threads[]`. Window metadata, item reasons and
+all summaries (including `activity_daily`) still describe the complete
+projection. Unknown views return HTTP 400.
+
+Omit `view` for the full range. Differences from static `emit`:
+
+- **Primary items**: filtered by `updated_at` in the closed `[from, to]` interval. Note: `item_window.window` is still emitted as `{ kind: "active_since", basis: "item_updated_at", since: range.from, days: null, edge_filter: null }`; read the upper bound from `range_query.to`.
+- **Edges**: included when touching a primary item or when a tracked endpoint was updated inside `[from, to]`, plus pinned tracker edges.
+- **Support items**: outside-window items are added for tracked edge endpoints (`edge_endpoint`), pinned program trackers (`program_tracker`), and targets named by any in-range activity's `target_ref` or commit `details.change_request` (`activity_target`).
+- **`activities[]`**: filtered to `occurred_at` in `[from, to]` (not capped to 30 days).
+- **`activity_daily`**: buckets only the in-range `activities[]` (not full history).
+- **`review_threads[]` & `commit_file_stats`**: scoped to the range's loaded items and `activities[]`.
+- **`aggregates[]` & `repo_stats[]`**: unchanged — remain full live canonical totals over configured repos.
+- **`sync_run`**: omitted.
+
+## Repo Stats
+
+`repo_stats[]` provides un-windowed live item inventory per configured repository, keyed by `(source_id, project_path)` (`project_path` nullable):
+
+- `items`: full live item count for the repo.
+- `by_state`, `by_kind`: open count maps over those live items.
+
+## Repo Metrics
+
+[Metric definitions and scoring](contract-repo-metrics-reference.md)
+
+`repo_metrics[]` (`2.2.0+`) provides window-scoped per-repository analytics keyed by `(source_id, project_path)`. Do not treat it as full inventory (use `repo_stats[]`).
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `source_id`, `project_path` | Yes | Repo bucket key (`project_path` nullable) |
+| `repo_url` | No | Optional nullable canonical GitHub/GitLab repo URL (`3.2.0+`); display only |
+| `window` | Yes | `{ kind: "time_range" \| "active_since", basis: "repo_activity", from, to, bucket }`. `bucket` is `2h`, `4h`, `6h` (1–3 day windows tiled into 12 local-clock points, `3.5.0+`), `day`, `week`, or `month`. Treat unknown widths as opaque points |
+| `totals` | Yes | `RepoMetricStatsDTO` for the full window |
+| `series` | Yes | Array of `{ bucket_start, bucket_end, stats: RepoMetricStatsDTO }` |
+| `top_actors` | No | Bounded canonical actor summaries (not an unbounded directory) |
+| `data_quality` | Yes | `{ activity_available, observed_since, last_activity_at, notes }`. Both timestamps are **all-time** repo bounds (may lie outside `window`; `null` if none) |
+
+**Stats (`RepoMetricStatsDTO`):** required counts `items_active`, `items_opened`, `items_closed`, `change_requests_opened`, `change_requests_closed`, `change_requests_merged`, `activities`, `commits`, `pushes`, `comments`, `reviews`, `approvals`, `edge_declared`, `edge_fulfilled`, `edge_broken`; optional additive counts `activity_score` (`2.4.0+`) and `unresolved_review_threads` (`3.3.0+`, sum of `review_threads.open` across active change requests); and open breakdown maps `by_item_state`, `by_item_kind`, `by_activity_kind`, `by_activity_action`, `by_edge_type`, `by_edge_lifecycle`, `by_review_state`, `by_ci_state`, `by_merge_state`, `by_label_scope`.
+
+- **`activity_score`** (unweighted sum, `number >= 0`; `items_active` and `pushes` excluded; treat as an opaque sortable signal):
+  `commits + max(0, items_opened - change_requests_opened) + change_requests_opened + change_requests_merged + comments + reviews + approvals`.
+- **`reviews` vs `approvals`**: activity-event counts, not current `review_state` counts. On GitHub `approvals <= reviews`; on GitLab every review event is an approval so `approvals == reviews`. Compare `approvals` across providers.
+- **Coverage badge** (derived client-side from `data_quality` against `window`): `no data` (`!activity_available`), `idle` (`last_activity_at` before `window.from`), `partial` (`observed_since` inside `window`), else `active`.
+
+### Actor Identity
+
+`top_actors[]` groups by canonical `actor_key` (never raw display string), so one person collapses across usernames and commit names.
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `actor_key` | Yes | Opaque, non-PII scheme-prefixed key: `provider-user:<source_id>:<username>`, `email:<hash>`, `name:<normalized>`, or `person:<slug>` (config-merged). Username wins over email |
+| `display_name` | Yes | Config declared name if matched, else most frequent raw name (tie-broken case-insensitively, then by code unit) |
+| `actor` | Yes | Backward-compatible copy of `display_name`; render `display_name` and key lists on `actor_key` |
+| `aliases` | No | Other distinct observed names, sorted; omitted when none |
+| `profile_url` | No | Nullable provider profile URL (`3.4.0+`, e.g. `https://<host>/<username>` or GitHub App `/apps/<slug>`). Emitted for `provider-user` and `person` rows using a username **observed on that source**; omitted for `email`/`name` keys and unsupported sources |
+| `activities`, `commits`, `items_opened`, `change_requests_merged` | Yes | In-window non-negative integer counts |
+
+- **Config `identities[]`**: read at emit time (never stored, never exposes raw email) to merge distinct keys into `person:<slug>`. Global unless `source_ids[]` scopes the entry. Changing it does not change the contract version.
+- **Bot exclusion**: `top_actors[]` omits GitHub `[bot]` suffixes, GitLab `project_`/`group_<id>_bot_…` accounts, and config `exclude_actors[]` matches. Excluded actors still count in `totals` and `series`.
 
 ## Sync Checkpoints
 
-Version `4.10.0` adds optional `sync_run` to contracts emitted by the sync
-runner. Each source leg publishes after its committed work; the last leg uses
-the final run emit. A failed leg does not block committed data from another
-source. A dry-run, refused writer lease, or all-failed run emits nothing.
-Standalone `emit` and read-only range projections omit `sync_run`: absence
-means current-run completeness is unknown, not that a full sync completed.
+Optional `sync_run` (`4.10.0+`) is emitted by the sync runner after each committed source leg (the last leg uses the final emit). A failed leg does not block committed data from another source. Dry-runs, refused writer leases, and all-failed runs emit nothing. Standalone `emit` and `/api/range` omit `sync_run` (absence means current-run completeness is unknown, not complete).
 
 ```json
 {
@@ -819,84 +410,107 @@ means current-run completeness is unknown, not that a full sync completed.
 }
 ```
 
-`mode` is `full` or `incremental`. `source_scope` is null for an all-source
-run, or the selected source id for a scoped run. The rows cover every source
-selected for that run, including sources not yet present in the store.
-Per-source `status` is `pending` until its leg commits, `ok` when complete,
-`partial` when some fetch work is incomplete, `error` when the leg fails, or
-`skipped` when disabled or without credentials. Unfinished legs retain their
-previous stored data when available; pending never proves freshness.
+- `mode`: `"full" | "incremental"`. `source_scope`: `null` for all sources, or the selected `source_id`.
+- `sources[]`: every source selected for the run (including ones not yet in the store). Per-source `status`: `pending` (not yet committed; retains prior stored data, never proves freshness), `ok`, `partial`, `error`, `skipped` (disabled or missing credentials).
+- Top-level `status`: `running` at intermediate checkpoints, then the worst completed outcome (`error` > `partial` > `ok`; `skipped` is neutral) at the final checkpoint.
+- A consumer gating on a full all-source sync must require `mode: "full"`, `source_scope: null`, `status: "ok"`, and every expected source present with `status: "ok"` (`skipped` does not prove coverage). A single-source gate may accept that source's `ok` full-leg checkpoint while siblings are `pending` or failed.
+- `sources[].last_status` and `last_success_at` remain historical stored health. `generated_at` and file mtime (used for container health) reflect publication, not full all-source completion.
 
-The top-level run `status` is `running` at intermediate checkpoints, then the
-worst completed outcome (`error` > `partial` > `ok`; skipped is neutral) at the
-final checkpoint. A consumer requiring a completed full all-source sync must
-require `mode: full`, `source_scope: null`, run `status: ok`, and every expected
-source row present with `status: ok`. A gate for one source may accept that
-source's `ok` full-leg checkpoint while siblings remain pending or fail.
-Skipped sources do not prove coverage even when the run status is `ok`.
+## Operational Endpoints (Not Contract)
 
-`sources[].last_status` and `last_success_at` remain historical stored health,
-unchanged in meaning: they may describe an earlier run while `sync_run` says
-pending. `generated_at` and file freshness indicate successful publication,
-not full all-source completion. The container health signal uses the emitted
-file's modification time, so each successful checkpoint refreshes it.
+The read-only API sidecar and standalone `app-server` expose operational routes outside `ContractEnvelope` (they do not carry or bump `contract_version`):
+
+- Full route table (including `GET /api/actionable` and `GET /api/activity-daily`): [runtime-control-reference.md](runtime-control-reference.md#http-routes).
+- Focused canonical-history traversal (`GET /api/graph-neighborhood`, schema `symphony-board-graph-neighborhood/1`, including `scope=program`): [runtime-control-reference.md](runtime-control-reference.md#graph-neighborhood-query). Note that `item.body` is stripped from graph-neighborhood node payloads.
 
 ## Version Rules
 
-- **patch** (`1.3.x`): clarification only; no shape or semantic change.
-- **minor** (`1.x.0`): additive only. A new top-level field must be optional
-  and/or nullable. A new field added to an **optional or newly-added** object
-  MAY be `required` in the schema when the producer always emits it: old
-  consumers never depend on that object and ignore unknown fields, so the
-  tightening only guards the producer (e.g. `2.3.0` added `actor_key` /
-  `display_name` to the optional `top_actors[]` rows). Old consumers must keep
-  working.
-- **major** (`x.0.0`): breaking shape or semantic change, including removed
-  fields, renamed fields, repurposed fields, or tightening the required set of
-  an object that existing consumers already depend on.
+- **patch** (`X.Y.z`): clarification or producer behavior refinement; no shape or breaking semantic change.
+- **minor** (`X.y.0`): additive only. New top-level fields must be optional and/or nullable. A new field on an **optional or newly-added** object may be schema-`required` when always emitted (old consumers ignore unknown fields). Old consumers must keep working.
+- **major** (`x.0.0`): breaking shape or semantic change — removed/renamed/repurposed fields, narrowing an emitted collection, or tightening `required` on an object existing consumers depend on.
 
-Hard rules:
-
-1. Do not remove or repurpose a field within a major.
-2. Consumers must ignore unknown fields within a supported major.
-3. Producers validate strictly against the JSON Schema before emitting.
+Hard rules: never remove or repurpose a field within a major; consumers ignore unknown fields within a supported major; producers validate strictly before emitting.
 
 ## Changing The Contract
 
-1. Edit `packages/contract/contract.schema.json`.
-2. Edit `packages/contract/types.ts` in the same commit.
-3. Bump `CONTRACT_VERSION` in `src/contract/version.ts`.
-4. Update `test/contract.test.ts`.
-5. Update `test/validate.test.ts` if the schema uses a new validator feature.
-6. Update UI model/loading behavior when the UI consumes the new field.
-7. Run:
+1. Update `packages/contract/contract.schema.json` and `packages/contract/types.ts` in the same commit.
+2. Bump `CONTRACT_VERSION` in `src/contract/version.ts`.
+3. Update `docs/CONTRACT.md`, `packages/contract/README.md`, `README.md`, and `docs/DESIGN.md` (enforced by `test/contract-docs.test.ts`).
+4. Update `test/contract.test.ts`, plus `src/contract/validate.ts` and `test/validate.test.ts` if using a new JSON Schema keyword.
+5. Update UI model/loading code when consuming the change.
+6. Run validation:
 
 ```sh
-pnpm run typecheck
-pnpm test
-pnpm --filter @symphony-board/ui run build
-pnpm --filter @symphony-board/ui run test
-pnpm --filter @symphony-board/ui run smoke
-pnpm run emit --out data/contract.json
-pnpm run validate --in data/contract.json
+pnpm run typecheck && pnpm test
+pnpm --filter @symphony-board/ui run build && pnpm --filter @symphony-board/ui run test && pnpm --filter @symphony-board/ui run smoke
+pnpm run emit --out data/contract.json && pnpm run validate --in data/contract.json
 ```
-
-For a major bump, plan a transition. The UI currently supports contract major
-v4 and warns on any other major.
 
 ## Validation
 
-`emit` validates the envelope before writing. It refuses to emit invalid JSON:
-
-```sh
-pnpm run emit --out data/contract.json
-```
-
-Validate an existing file:
+`emit` validates the envelope before writing and refuses invalid JSON. Validate an existing file with:
 
 ```sh
 pnpm run validate --in data/contract.json
 ```
 
-`--no-validate` exists on `emit` as an emergency escape hatch for a validator
-bug. It should not be used as a normal workflow.
+`src/contract/validate.ts` is a focused, zero-dependency validator implementing the core draft 2020-12 subset (`$ref`, `type`, `enum`, `pattern`, `format: "date-time"` via `Date.parse`, `minimum`, `required`, `additionalProperties`, `properties`, `items`). It currently does **not** enforce `minLength` or `minItems` keywords present in `contract.schema.json`. `--no-validate` on `emit` is an emergency escape hatch only.
+
+## Version History
+
+### v4
+
+| Version | Kind | Summary |
+| --- | --- | --- |
+| `4.11.0` | minor | Added optional `range_query.view` for the [Commits projection](#range-query). |
+| `4.10.0` | minor | Added optional top-level `sync_run` checkpoint coverage for per-source publication. |
+| `4.9.1` | patch | Filled `target_ref` / `title` on comment rows; `/api/range` includes the target of any in-range activity as `activity_target`. |
+| `4.9.0` | minor | Added optional top-level `commit_file_stats` per-repo changed file/directory aggregates. |
+| `4.8.2` | patch | Documented optional `details.change_request` on commits (`{ ref, iid }`, `null`, or absent); `/api/range` includes those change requests as `activity_target`. |
+| `4.8.1` | patch | Documented optional `details.merge` (`true` on multi-parent commits) and `details.default_branch` on commit rows. |
+| `4.8.0` | minor | Added `items[].window_reasons` value `program_tracker` to pin up to 100 open `workflow::tracking` trackers (and their `parent` / child-to-child `blocks` edges). |
+| `4.7.3` | patch | Documented one-way `parent` and `blocks` edges emitted from program tracker phase tables (GitHub). |
+| `4.7.2` | patch | Documented optional `details.actor_avatar_url` on supported activity rows. |
+| `4.7.1` | patch | Documented optional `details.additions` / `details.deletions` pair on non-merge commit rows. |
+| `4.7.0` | minor | Added optional top-level `actor_directory` mapping raw `activities[].actor` strings to canonical identities and bot flags. |
+| `4.6.0` | minor | Added optional nullable `items[].comments` (`{ total }`) for provider-native discussion comment counts. |
+| `4.5.0` | minor | Added optional nullable `items[].body` for bounded provider issue/PR/MR descriptions. |
+| `4.4.0` | minor | Added `items[].window_reasons` value `activity_target` and optional `item_window.activity_target_items` for range review targets. |
+| `4.3.0` | minor | Added optional nullable `review_threads[].last_comment_at` for true newest-comment timestamp independent of preview cap. |
+| `4.2.1` | patch | Made `config/sources.json` the source of truth at emit time; unconfigured sources/repos are omitted from all surfaces (no store purge). |
+| `4.2.0` | minor | Added optional nullable `review_threads[].comments[].avatar_url`. |
+| `4.1.0` | minor | Added optional top-level `review_threads[]` detail rows for loaded change requests. |
+| `4.0.0` | major | Windowed static `activities[]` to trailing 30 days; removed activity `id` and `summary`; added optional top-level `activity_daily`. |
+
+### v3
+
+| Version | Kind | Summary |
+| --- | --- | --- |
+| `3.5.0` | minor | Added sub-day `repo_metrics[].window.bucket` widths (`2h`, `4h`, `6h`) tiling 1–3 day windows into 12 points. |
+| `3.4.0` | minor | Added optional nullable `repo_metrics[].top_actors[].profile_url`. |
+| `3.3.0` | minor | Added optional nullable `items[].review_threads` (`{ open, total }`) and optional `repo_metrics[].totals.unresolved_review_threads`. |
+| `3.2.1` | patch | Populated `details.branches` / `details.refs` on multi-branch commits; clarified `details.branch` / `details.ref` as primary branch. |
+| `3.2.0` | minor | Added optional nullable `repo_metrics[].repo_url`. |
+| `3.1.1` | patch | Aligned `repo_metrics[].series` bucket boundaries to the envelope `timezone`. |
+| `3.1.0` | minor | Added optional top-level `timezone` and relaxed `range_query.timezone` from `"UTC"` literal to any IANA zone string. |
+| `3.0.0` | major | Removed `repo_metrics[].data_quality.truncated` (always `false`; use `item_window.truncated` and coverage timestamps). |
+
+### v2
+
+| Version | Kind | Summary |
+| --- | --- | --- |
+| `2.5.0` | minor | Added `repo_metrics[].data_quality.last_activity_at` (all-time latest activity instant). |
+| `2.4.0` | minor | Added optional `activity_score` to `repo_metrics` stats (later recalibrated to the current unweighted event sum). |
+| `2.3.0` | minor | Added canonical actor identity fields (`actor_key`, `display_name`, `aliases`) to `repo_metrics[].top_actors[]`. |
+| `2.2.1` | patch | Added `kind: "review"` activity ingestion and clarified `reviews` / `approvals` as activity-event counts. |
+| `2.2.0` | minor | Added optional top-level `repo_metrics[]` for window-scoped per-repo analytics. |
+| `2.1.0` | minor | Added optional top-level `range_query` metadata for `GET /api/range` responses. |
+| `2.0.0` | major | Windowed `items[]` and `edges[]` (with `window_reasons`); added required `item_window` and `repo_stats[]`. |
+
+### v1
+
+| Version | Kind | Summary |
+| --- | --- | --- |
+| `1.3.0` | minor | Added optional top-level `aggregates[]` for scope/windowed server-computed totals. |
+| `1.2.0` | minor | Added optional top-level `activities[]` developer event feed. |
+| `1.1.0` | minor | Added `sources[].color` and optional sparse top-level `repos[]` highlight colors. |

@@ -13,7 +13,7 @@ Pages: [Live](#live), [Board](#board), [Graph](#graph),
 
 An opt-in realtime webhook event feed (off by default). It does not
 read the contract; it streams from the Live receiver (see [Live Event Stream
-(Realtime)](DESIGN.md#live-event-stream-realtime)). The tab renders once
+(Realtime)](DESIGN.md#live-event-stream)). The tab renders once
 enabled and hides only when the connection
 is definitely unavailable, so a slow snapshot seed can still be opened and
 retried. Its detail supports left/right swipes; Settings owns preview lines
@@ -317,17 +317,18 @@ here with source/repo/unresolved filters.
 At `#/repo-analytics` (formerly Repo Analytics), per-repo totals and trends from `repo_metrics[]`.
 It uses the shared date range and source/state/kind/search controls, ranks repos by contract
 `activity_score`, renders compact trend bars from contract series buckets, and shows a coverage
-badge (`active` / `partial` / `idle` / `no activity`) so a window with missing or merely dormant
+badge (`active` / `partial` / `idle` / `no data`) so a window with missing or merely dormant
 activity does not look like healthy in-range activity.
 
 Repo names link through `repo_metrics[].repo_url` when present; non-zero metric values deep-link to
-the source-aware Activity or Commits view for the same date range.
+the source-aware Activity or Commits view for the same date range, except Threads, which opens unresolved Reviews.
 
 ## Settings
 
 Browser-local display preferences, organized into expandable Connection & sync, Appearance,
-Navigation, Board & repositories, Commits, and Live groups. Appearance opens by default; an
-unconfigured client also opens Connection & sync. The writer-owned Sources editor remains separate.
+Navigation, Board & repositories, Commits, and Live groups. Standalone omits Live.
+Appearance opens by default. Outside standalone, Connection & sync also opens
+when there is no server base URL. The writer-owned Sources editor remains separate.
 The default tab order is Live (when enabled), Commits, Activity, Metrics, Board, Graph, Items,
 Reviews.
 
@@ -345,6 +346,6 @@ presentation choice before every contract-backed page (Board, Graph,
 Activity, Commits, Items, Reviews, Metrics) computes its view. They are view-only; the daemon keeps syncing every
 configured source. When the URL has no explicit `from` / `to`, new browsers
 default to `this week`, calculated from Sunday in the contract's configured
-`timezone` (default UTC).
+`timezone` (default UTC). Android starts with `1w`.
 
 The UI supports contract major v4. It warns when a different major is loaded.

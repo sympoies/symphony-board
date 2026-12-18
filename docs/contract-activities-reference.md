@@ -496,8 +496,8 @@ range for `/api/range`.
   commits first, then most lines changed, then path. A directory is a path's
   first two segments at most and ends in `/`; `./` is the repository root. A
   directory counts a commit once however many of its files the commit touched.
-- `authors` counts distinct people by the producer's actor identity, the same
-  one `repo_metrics[].top_actors` uses.
+- `authors` counts distinct canonical actor keys, falling back to trimmed actor
+  names. File stats apply neither `identities[]` merging nor `exclude_actors` filtering.
 - `shas` lists the commits that touched the entry, newest first, as
   12-character prefixes of `activities[].details.sha`, so a consumer can narrow
   a commit list to one path. It holds at most 100; `commits` is the full count.
@@ -532,8 +532,7 @@ heatmap, by-kind totals, busiest day, active days) renders without the raw
 Both the static `contract.json` and the `/api/range` projection emit it, but with
 different scope: `contract.json` buckets the **full** canonical history (its
 `total` reconciles with the full canonical count), while `/api/range` buckets the
-**in-range** `activities[]` the response carries (its `total` reconciles with that
-windowed set), so a windowed mobile board that loads a range response as its
+**full set of in-range activities** (even with `view=commits`), so a windowed mobile board that loads a range response as its
 primary env still renders the Activity Overview instead of a blank panel.
 
 Fields:
@@ -563,7 +562,7 @@ The read-only API surface (the Docker `api` sidecar and the standalone
 `app-server`) also serves the **full-history** `activity_daily` on its own:
 
 ```
-GET /api/activity-daily  ->  { "activity_daily": ActivityDaily | null }
+GET /api/activity-daily  ->  { "activity_daily": ActivityDailyDTO | null }
 ```
 
 It reads the aggregate straight from the daemon-emitted `contract.json` (the same

@@ -131,7 +131,7 @@ metric row is never truncated. The genuine truncation signal lives at the
 top-level `item_window.truncated`. No replacement field is added — the producer
 keeps emitting `activity_available`, `observed_since`, and `last_activity_at`,
 and the Repo Analytics "Quality" badge now derives a coverage verdict from them
-against the metric's window (no producer-side enum): `no activity` when
+against the metric's window (no producer-side enum): `no data` when
 `activity_available` is false; `idle` when `last_activity_at` predates the
 window (real dormancy, not a data gap); `partial` when `observed_since` falls
 inside the window (earlier counts are missing, not zero); otherwise `active`.
