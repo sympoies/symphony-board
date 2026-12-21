@@ -18,6 +18,7 @@ import { request as httpRequest, type Server } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -394,6 +395,16 @@ test("a failed push stays queued once across restart with no partial rows", asyn
     assert.equal((await postDelivery(hook, delivery)).status, 202);
     await until(() => failed);
     assert.equal((await postDelivery(hook, delivery)).status, 202);
+    // The first job can retain its ID even if a second copy was enqueued.
+    const probe = new DatabaseSync(dbPath + ".queue.db", { readOnly: true });
+    try {
+      const pending = probe.prepare(
+        "SELECT count(*) AS copies FROM live_delivery WHERE source_id = ? AND delivery_id = ?",
+      ).get(GITHUB_SOURCE_ID, delivery.delivery);
+      assert.equal(pending?.copies, 1, "redelivery must leave exactly one pending copy");
+    } finally {
+      probe.close();
+    }
     const queued = b.queue.nextDelivery()!;
     assert.equal(queued.ctx.deliveryId, "pending");
     assert.equal(queued.id, 1, "redelivery did not replace the deferred job");
