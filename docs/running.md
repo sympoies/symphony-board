@@ -112,8 +112,9 @@ Both stacks run the same four services:
 - **`api`** — read-only sidecar serving `/api/range`, `/api/activity-daily`,
   `/api/stats`, `/api/ingest-freshness`, `/api/capabilities`, `/api/graph-neighborhood`,
   `/api/review-candidates`, and `/api/actionable`.
-- **`live`** — least-privilege webhook receiver with its own `live.db` (no
-  canonical store, provider tokens, or source config).
+- **`live`** — least-privilege webhook receiver with its own `live.db` and
+  adjacent delivery queue (`<LIVE_DB_PATH>.queue.db`). Persist their directory
+  so pending deliveries survive restarts. The default volume covers both.
 - **`web`** — read-only nginx serving the built UI, `/contract.json`, and
   proxying `/api/*` to the owning service.
 

@@ -1,13 +1,10 @@
-// The least-privilege live receiver request layer. Holds ONLY the live store
-// and the webhook secrets (passed in by value, read from env by name upstream):
+// The Live service runs public intake independently of ingestion and reads:
 // no canonical store handle, no provider token, no config mount. Webhook intake
-// verifies over the raw bytes, dedupes/appends DURABLY, acks 202, then
-// broadcasts the freshly-appended rows from memory (so a crash after ack cannot
-// silently drop a delivery GitHub will not retry, and a redelivery — which
-// appends nothing new — is never rebroadcast).
+// verifies over the raw bytes and queues a scrubbed delivery before 202. The
+// consumer resumes pending work on startup and broadcasts only new rows.
 //
 // Defense-in-depth (#313): the receiver is served on TWO listeners that share
-// one store + broadcaster but expose disjoint routes:
+// a durable queue but expose disjoint routes:
 //   - webhookServer: POST /webhooks/<provider> (+ /healthz). The ONLY public
 //     surface — deployment-owned public ingress targets this listener's loopback
 //     port directly, so even exposing the whole listener port cannot reach the
@@ -26,6 +23,7 @@ import {
 } from "node:http";
 import { log } from "../log.ts";
 import { sendJsonMaybeGzip } from "../server/http.ts";
+import type { DeliveryQueue } from "./queue.ts";
 import type { LiveStore } from "./store.ts";
 import type { LiveEvent } from "./types.ts";
 import type { ActorProfileObserver } from "./actor-profiles.ts";
@@ -49,15 +47,27 @@ export interface ProviderRoute {
   secrets: readonly string[];
 }
 
-export interface ReceiverOptions {
-  store: LiveStore;
+interface RouteOptions {
+  queue: DeliveryQueue;
   routes: ProviderRoute[];
   // Optional owner/repo allowlist. Empty/absent => accept all (an org webhook
   // fans in every repo; an allowlist drops out-of-scope ones before persist).
   projectAllowlist?: readonly string[];
+  headersTimeoutMs?: number;
+}
+
+export interface WebhookOptions extends RouteOptions {
   maxBodyBytes?: number;
   // Idle read timeout for the request body (ms); defaults to readBodyBytes'.
   bodyTimeoutMs?: number;
+  // Public webhook listener abuse controls. An unauthenticated POST flood on the
+  // public ingress must not be able to hold sockets open or exhaust the process.
+  webhookRequestTimeoutMs?: number;
+  maxWebhookConnections?: number;
+}
+
+export interface ReaderOptions extends RouteOptions {
+  store: LiveStore;
   // SSE connection cap (enforced via broadcaster.hasCapacity -> 503).
   maxConnections?: number;
   snapshotLimit?: number;
@@ -69,23 +79,14 @@ export interface ReceiverOptions {
   // (always at least one row), because rows carry raw provider payloads.
   snapshotMaxBytes?: number;
   replayMaxBytes?: number;
-  // Public webhook listener abuse controls. An unauthenticated POST flood on the
-  // public ingress must not be able to hold sockets open or exhaust the process.
-  webhookRequestTimeoutMs?: number;
-  headersTimeoutMs?: number;
-  maxWebhookConnections?: number;
   actorProfiles?: ActorProfileObserver;
   // Clock for /api/live-status (ms since epoch); tests inject a fixed clock.
   now?: () => number;
 }
 
-export interface LiveReceiver {
-  // Public webhook ingress (the only public-facing surface).
-  webhookServer: Server;
-  // Tailnet-only SSE + snapshot reads (proxied by the web sidecar).
-  readServer: Server;
-  broadcaster: Broadcaster;
-}
+export type IngressNotice =
+  | { type: "queued" }
+  | { type: "response"; status: number; providerDelivery: boolean };
 
 const DEFAULT_SNAPSHOT_LIMIT = 200;
 const DEFAULT_MAX_SNAPSHOT_LIMIT = 1000;
@@ -115,21 +116,13 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body) + "\n");
 }
 
-export function createLiveReceiver(opts: ReceiverOptions): LiveReceiver {
-  const { store } = opts;
+export function createWebhookServer(
+  opts: WebhookOptions,
+  notify: (notice: IngressNotice) => void,
+): Server {
   const routes = new Map(opts.routes.map((r) => [r.pathSegment, r]));
   const allowlist = new Set((opts.projectAllowlist ?? []).filter(Boolean));
   const maxBodyBytes = opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  const snapshotLimit = opts.snapshotLimit ?? DEFAULT_SNAPSHOT_LIMIT;
-  const maxSnapshotLimit = opts.maxSnapshotLimit ?? DEFAULT_MAX_SNAPSHOT_LIMIT;
-  const maxConnections = opts.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
-  const replayLimit = opts.replayLimit ?? REPLAY_LIMIT;
-  const snapshotMaxBytes = opts.snapshotMaxBytes ?? DEFAULT_SNAPSHOT_MAX_BYTES;
-  const replayMaxBytes = opts.replayMaxBytes ?? DEFAULT_REPLAY_MAX_BYTES;
-  const broadcaster = new Broadcaster(maxConnections);
-  const now = opts.now ?? Date.now;
-  const startedAt = new Date(now()).toISOString();
-  const webhookStats = new WebhookStats(now);
 
   async function handleWebhook(
     req: IncomingMessage,
@@ -186,36 +179,131 @@ export function createLiveReceiver(opts: ReceiverOptions): LiveReceiver {
         : null,
     };
 
-    const events = route.provider.toLiveEvents(parsed, ctx);
-    const scoped =
-      allowlist.size === 0
-        ? events
-        : events.filter(
-            (e) =>
-              e.target?.project_path != null &&
-              allowlist.has(e.target.project_path),
-          );
-
-    // Verified but nothing to store (unknown/unhandled action, or out of scope):
-    // ack with no content.
-    if (scoped.length === 0) {
-      res.writeHead(204);
-      res.end();
-      return;
+    if (allowlist.size) {
+      const project = route.provider.projectPath(parsed);
+      if (!project || !allowlist.has(project)) {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
     }
 
-    // Durable append BEFORE the ack. append() returns the persisted event for a
-    // NEW row and null for a redelivery, so `appended` is exactly the fresh rows
-    // to broadcast — no re-query, and a redelivery is never rebroadcast.
-    const appended: LiveEvent[] = [];
-    scoped.forEach((input, i) => {
-      const ev = store.append(input, i);
-      if (ev) appended.push(ev);
-    });
+    opts.queue.enqueue(route.pathSegment, ctx, parsed);
     sendJson(res, 202, { ok: true });
+    notify({ type: "queued" });
+  }
 
-    // Profile lookup and broadcast both happen after the ack. Neither can reject
-    // a delivery GitHub will not retry.
+  // Public webhook ingress: POST /webhooks/<provider> (+ /healthz) only. No read
+  // routes, so this listener can face public ingress directly. Abuse controls bound
+  // an unauthenticated POST flood (per-request + headers timeouts, conn cap).
+  const webhookServer = createServer((req, res) => {
+    const method = req.method ?? "GET";
+    const path = new URL(req.url ?? "/", LOCAL_BASE).pathname;
+    if (method === "GET" && path === "/healthz") {
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    if (method === "POST" && path.startsWith("/webhooks/")) {
+      const route = routes.get(path.slice("/webhooks/".length));
+      if (!route) {
+        sendJson(res, 404, { error: "unknown_provider" });
+        return;
+      }
+      const providerDelivery = route.provider.deliveryId(req.headers) !== null;
+      res.once("finish", () => {
+        notify({ type: "response", status: res.statusCode, providerDelivery });
+      });
+      void handleWebhook(req, res, route).catch((err: unknown) => {
+        log.error(`[live] webhook handler error: ${(err as Error).message}`);
+        if (!res.headersSent) sendJson(res, 500, { error: "internal_error" });
+      });
+      return;
+    }
+    sendJson(res, 404, { error: "not_found" });
+  });
+  webhookServer.requestTimeout =
+    opts.webhookRequestTimeoutMs ?? DEFAULT_WEBHOOK_REQUEST_TIMEOUT_MS;
+  webhookServer.headersTimeout =
+    opts.headersTimeoutMs ?? DEFAULT_HEADERS_TIMEOUT_MS;
+  webhookServer.maxConnections =
+    opts.maxWebhookConnections ?? DEFAULT_MAX_WEBHOOK_CONNECTIONS;
+
+  return webhookServer;
+}
+
+export function createLiveReader(opts: ReaderOptions) {
+  const { store, queue } = opts;
+  const routes = new Map(opts.routes.map((r) => [r.pathSegment, r]));
+  const allowlist = new Set((opts.projectAllowlist ?? []).filter(Boolean));
+  const snapshotLimit = opts.snapshotLimit ?? DEFAULT_SNAPSHOT_LIMIT;
+  const maxSnapshotLimit = opts.maxSnapshotLimit ?? DEFAULT_MAX_SNAPSHOT_LIMIT;
+  const maxConnections = opts.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
+  const replayLimit = opts.replayLimit ?? REPLAY_LIMIT;
+  const snapshotMaxBytes = opts.snapshotMaxBytes ?? DEFAULT_SNAPSHOT_MAX_BYTES;
+  const replayMaxBytes = opts.replayMaxBytes ?? DEFAULT_REPLAY_MAX_BYTES;
+  const broadcaster = new Broadcaster(maxConnections);
+  const now = opts.now ?? Date.now;
+  const startedAt = new Date(now()).toISOString();
+  const webhookStats = new WebhookStats(now);
+
+  function onIngress(notice: IngressNotice): void {
+    if (notice.type === "queued") scheduleDrain();
+    else webhookStats.record(notice.status, notice.providerDelivery);
+  }
+
+  // Only wakeups cross threads. Read one durable job at a time. A new job
+  // can preempt a retry delay without moving any failed job ahead of it.
+  let wakeup: NodeJS.Timeout | undefined;
+  let scheduled = false;
+  function scheduleDrain(delay = 0): void {
+    if (!readServer.listening || scheduled) return;
+    clearTimeout(wakeup);
+    if (delay > 0) {
+      wakeup = setTimeout(() => scheduleDrain(), delay);
+    } else {
+      scheduled = true;
+      setImmediate(drain);
+    }
+  }
+
+  function drain(): void {
+    scheduled = false;
+    if (!readServer.listening) return;
+    try {
+      const job = queue.nextDelivery();
+      if (!job) return;
+      const delay = job.availableAt - Date.now();
+      if (delay > 0) return scheduleDrain(delay);
+
+      let appended: LiveEvent[];
+      try {
+        const route = routes.get(job.route);
+        if (!route || route.sourceId !== job.ctx.sourceId) {
+          throw new Error("queued source unavailable");
+        }
+        const events = route.provider.toLiveEvents(job.payload, job.ctx);
+        const scoped = allowlist.size
+          ? events.filter(e => e.target?.project_path && allowlist.has(e.target.project_path))
+          : events;
+        appended = store.appendDelivery(scoped);
+      } catch (err) {
+        log.error(`[live] delivery processing failed: ${(err as Error).message}`);
+        queue.defer(job.id);
+        return scheduleDrain();
+      }
+
+      // Dequeue only after commit. Replay after a crash or a failed deletion
+      // is a no-op for every retained ordinal and cannot rebroadcast it.
+      if (appended.length) publish(appended);
+      queue.remove(job.id);
+      scheduleDrain();
+    } catch (err) {
+      log.error(`[live] queue processing failed: ${(err as Error).message}`);
+      scheduleDrain(1000);
+    }
+  }
+
+  function publish(appended: LiveEvent[]): void {
     const broadcastEvents = store.hydrateEvents(appended);
     for (let i = 0; i < appended.length; i++) {
       const ev = appended[i]!;
@@ -393,39 +481,6 @@ export function createLiveReceiver(opts: ReceiverOptions): LiveReceiver {
     });
   }
 
-  // Public webhook ingress: POST /webhooks/<provider> (+ /healthz) only. No read
-  // routes, so this listener can face public ingress directly. Abuse controls bound
-  // an unauthenticated POST flood (per-request + headers timeouts, conn cap).
-  const webhookServer = createServer((req, res) => {
-    const method = req.method ?? "GET";
-    const path = new URL(req.url ?? "/", LOCAL_BASE).pathname;
-    if (method === "GET" && path === "/healthz") {
-      sendJson(res, 200, { ok: true });
-      return;
-    }
-    if (method === "POST" && path.startsWith("/webhooks/")) {
-      const route = routes.get(path.slice("/webhooks/".length));
-      if (!route) {
-        sendJson(res, 404, { error: "unknown_provider" });
-        return;
-      }
-      const providerDelivery = route.provider.deliveryId(req.headers) !== null;
-      res.once("finish", () => webhookStats.record(res.statusCode, providerDelivery));
-      void handleWebhook(req, res, route).catch((err: unknown) => {
-        log.error(`[live] webhook handler error: ${(err as Error).message}`);
-        if (!res.headersSent) sendJson(res, 500, { error: "internal_error" });
-      });
-      return;
-    }
-    sendJson(res, 404, { error: "not_found" });
-  });
-  webhookServer.requestTimeout =
-    opts.webhookRequestTimeoutMs ?? DEFAULT_WEBHOOK_REQUEST_TIMEOUT_MS;
-  webhookServer.headersTimeout =
-    opts.headersTimeoutMs ?? DEFAULT_HEADERS_TIMEOUT_MS;
-  webhookServer.maxConnections =
-    opts.maxWebhookConnections ?? DEFAULT_MAX_WEBHOOK_CONNECTIONS;
-
   // Tailnet-only reads: GET /api/live (SSE) + /api/live-snapshot (+ /healthz).
   const readServer = createServer((req, res) => {
     const method = req.method ?? "GET";
@@ -456,5 +511,7 @@ export function createLiveReceiver(opts: ReceiverOptions): LiveReceiver {
   // Allow the SSE cap plus a little slack for concurrent snapshot requests.
   readServer.maxConnections = maxConnections + 32;
 
-  return { webhookServer, readServer, broadcaster };
+  readServer.on("listening", () => scheduleDrain());
+  readServer.on("close", () => clearTimeout(wakeup));
+  return { readServer, broadcaster, onIngress };
 }

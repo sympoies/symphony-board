@@ -336,6 +336,24 @@ export class LiveStore {
     return events.map((ev) => this.#hydrateEventFromProfiles(ev, profiles));
   }
 
+  // Commit every ordinal before acknowledging the job to the separate queue.
+  // A crash between commit and dequeue replays through the unique event index.
+  appendDelivery(inputs: LiveEventInput[]): LiveEvent[] {
+    const appended: LiveEvent[] = [];
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      inputs.forEach((input, ordinal) => {
+        const event = this.append(input, ordinal);
+        if (event) appended.push(event);
+      });
+      this.#db.exec("COMMIT");
+      return appended;
+    } catch (error) {
+      if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   // Insert-or-ignore on (source_id, event_id, ordinal). Returns the persisted
   // LiveEvent for a NEW row, or null for a redelivery (append-only: the first
   // write wins, never an in-place update). The null return is what makes a
