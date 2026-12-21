@@ -160,6 +160,10 @@ class NoopProvider implements WebhookProvider {
     return false;
   }
 
+  projectPath(): string | null {
+    return null;
+  }
+
   toLiveEvents(): LiveEventInput[] {
     return [];
   }

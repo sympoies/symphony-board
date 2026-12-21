@@ -157,12 +157,15 @@ export class GithubWebhookProvider implements WebhookProvider {
     return headerValue(headers, "x-github-event") === "ping";
   }
 
+  projectPath(parsed: unknown): string | null {
+    return asStr(asObj(asObj(parsed)?.repository)?.full_name);
+  }
+
   toLiveEvents(parsed: unknown, ctx: AdaptCtx): LiveEventInput[] {
     const payload = asObj(parsed);
     if (!payload) return [];
     const action = asStr(payload.action);
-    const repo = asObj(payload.repository);
-    const repoPath = repo ? asStr(repo.full_name) : null;
+    const repoPath = this.projectPath(payload);
     const actor = ghActor(asObj(payload.sender));
     const raw = scrubSecrets(payload) as Record<string, unknown>;
 

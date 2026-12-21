@@ -336,8 +336,8 @@ An independent realtime pipeline runs alongside `raw -> canonical DB ->
 contract.json`:
 
 ```text
-GitHub webhook -> HMAC verify -> live.db (append-only SQLite)
-  -> live-event/1 -> snapshot + SSE -> Live UI page
+GitHub webhook -> HMAC verify -> durable queue in live.db -> 202
+  -> asynchronous ingestion -> append-only live-event/1 -> snapshot + SSE -> Live UI page
 ```
 
 It shares only the `source_id` vocabulary with the canonical pipeline — it never
@@ -362,6 +362,15 @@ best-effort freshness; periodic sync remains the system of record.
   until all pages succeed before advancing to `max_seq`. SSE resumes exceeding
   2 MiB within the row limit send an ordered prefix and close. EventSource
   reconnects with `Last-Event-ID` for the rest.
+- **Acknowledgement and recovery:** The receiver verifies the signature, checks
+  JSON, delivery identity and project scope, and persists one scrubbed payload
+  before returning 202. Ping and out-of-scope deliveries bypass the queue.
+  Unsupported actions can be accepted and produce no events. A single consumer
+  resumes on startup, yielding between deliveries. Appending all ordinals and
+  removing the queue entry share one transaction. Failures leave work pending
+  for retry while later deliveries can proceed. Only fresh rows are broadcast.
+  Snapshot polling and SSE replay read committed events. Neither periodic sync
+  nor the Live client can reconstruct a webhook that never reached storage.
 - **Ingestion health:** The read API compares Live status with polled activity
   through [ingest freshness](runtime-control-reference.md#http-routes).
   Quiet periods alone do not imply a stalled receiver.

@@ -49,6 +49,9 @@ export interface WebhookProvider {
   // (GitHub `ping`, etc.).
   isControlEvent(headers: IncomingHttpHeaders, parsed: unknown): boolean;
 
+  // Repository scope for the allowlist before a delivery enters the queue.
+  projectPath(parsed: unknown): string | null;
+
   // Pure transform of a verified, parsed payload into 0..n provider-neutral
   // events. Returns [] for events the Live feed does not surface (ignore
   // gracefully). The store assigns `seq`; the receiver assigns the per-delivery

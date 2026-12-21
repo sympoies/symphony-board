@@ -492,7 +492,7 @@ test("opening a v1 live.db preserves rows and adds the actor profile cache", () 
     const verify = new DatabaseSync(dbPath);
     try {
       const version = verify.prepare("PRAGMA user_version").get() as { user_version: number };
-      assert.equal(version.user_version, 2);
+      assert.equal(version.user_version, 3);
       const table = verify
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='live_actor_profile'")
         .get() as { name: string } | undefined;

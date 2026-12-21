@@ -1,10 +1,8 @@
 // The least-privilege live receiver request layer. Holds ONLY the live store
 // and the webhook secrets (passed in by value, read from env by name upstream):
 // no canonical store handle, no provider token, no config mount. Webhook intake
-// verifies over the raw bytes, dedupes/appends DURABLY, acks 202, then
-// broadcasts the freshly-appended rows from memory (so a crash after ack cannot
-// silently drop a delivery GitHub will not retry, and a redelivery — which
-// appends nothing new — is never rebroadcast).
+// verifies over the raw bytes and queues a scrubbed delivery before 202. The
+// consumer resumes pending work on startup and broadcasts only new rows.
 //
 // Defense-in-depth (#313): the receiver is served on TWO listeners that share
 // one store + broadcaster but expose disjoint routes:
@@ -186,36 +184,61 @@ export function createLiveReceiver(opts: ReceiverOptions): LiveReceiver {
         : null,
     };
 
-    const events = route.provider.toLiveEvents(parsed, ctx);
-    const scoped =
-      allowlist.size === 0
-        ? events
-        : events.filter(
-            (e) =>
-              e.target?.project_path != null &&
-              allowlist.has(e.target.project_path),
-          );
-
-    // Verified but nothing to store (unknown/unhandled action, or out of scope):
-    // ack with no content.
-    if (scoped.length === 0) {
-      res.writeHead(204);
-      res.end();
-      return;
+    if (allowlist.size) {
+      const project = route.provider.projectPath(parsed);
+      if (!project || !allowlist.has(project)) {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
     }
 
-    // Durable append BEFORE the ack. append() returns the persisted event for a
-    // NEW row and null for a redelivery, so `appended` is exactly the fresh rows
-    // to broadcast — no re-query, and a redelivery is never rebroadcast.
-    const appended: LiveEvent[] = [];
-    scoped.forEach((input, i) => {
-      const ev = store.append(input, i);
-      if (ev) appended.push(ev);
-    });
+    store.enqueue(route.pathSegment, ctx, parsed);
     sendJson(res, 202, { ok: true });
+    scheduleDrain();
+  }
 
-    // Profile lookup and broadcast both happen after the ack. Neither can reject
-    // a delivery GitHub will not retry.
+  // Keep only one wakeup in memory. Yield to HTTP between deliveries, even
+  // when recovering a backlog. Skip failed rows until retry so a bad delivery
+  // cannot block later work or spin the event loop.
+  let scheduled = false;
+  let after = 0;
+  let retry: NodeJS.Timeout | undefined;
+  function scheduleDrain(): void {
+    if (scheduled) return;
+    scheduled = true;
+    setImmediate(() => {
+      scheduled = false;
+      if (!webhookServer.listening) return;
+      const previous = after;
+      try {
+        const job = store.nextDelivery(after);
+        if (!job) return;
+        after = job.id;
+        const route = routes.get(job.route);
+        if (!route || route.sourceId !== job.ctx.sourceId) {
+          throw new Error("queued source unavailable");
+        }
+        const events = route.provider.toLiveEvents(job.payload, job.ctx);
+        const scoped = allowlist.size
+          ? events.filter(e => e.target?.project_path && allowlist.has(e.target.project_path))
+          : events;
+        const appended = store.completeDelivery(job.id, scoped);
+        if (appended.length) publish(appended);
+      } catch (err) {
+        log.error(`[live] delivery processing failed: ${(err as Error).message}`);
+        retry ??= setTimeout(() => {
+          retry = undefined;
+          after = 0;
+          scheduleDrain();
+        }, 1000);
+        if (after === previous) return; // Queue read failed. Wait for retry.
+      }
+      scheduleDrain();
+    });
+  }
+
+  function publish(appended: LiveEvent[]): void {
     const broadcastEvents = store.hydrateEvents(appended);
     for (let i = 0; i < appended.length; i++) {
       const ev = appended[i]!;
@@ -418,6 +441,14 @@ export function createLiveReceiver(opts: ReceiverOptions): LiveReceiver {
       return;
     }
     sendJson(res, 404, { error: "not_found" });
+  });
+  webhookServer.on("listening", () => {
+    after = 0;
+    scheduleDrain();
+  });
+  webhookServer.on("close", () => {
+    clearTimeout(retry);
+    retry = undefined;
   });
   webhookServer.requestTimeout =
     opts.webhookRequestTimeoutMs ?? DEFAULT_WEBHOOK_REQUEST_TIMEOUT_MS;

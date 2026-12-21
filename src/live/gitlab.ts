@@ -85,6 +85,10 @@ export class GitlabWebhookProvider implements WebhookProvider {
     return false;
   }
 
+  projectPath(_parsed: unknown): string | null {
+    throw new Error(NOT_IMPLEMENTED);
+  }
+
   // Stub: the real impl maps (X-Gitlab-Event / object_kind) to neutral events,
   // branching on object_kind "work_item" under the Issue Hook, and expands a
   // Push into one event per commit (ordinals).

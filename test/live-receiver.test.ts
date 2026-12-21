@@ -3,7 +3,7 @@
 // deliveries, the SSE stream, the snapshot, and healthz. Network-free (loopback
 // inbound only). The receiver is split into two listeners that share one store +
 // broadcaster: a public webhook listener (POST /webhooks/*) and a tailnet-only
-// read listener (/api/live*). Asserts: append-before-202-ack, dedupe + no
+// read listener (/api/live*). Asserts: enqueue-before-202-ack, dedupe + no
 // redelivery rebroadcast, multi-event ordinals, ping, signature rejection, SSE
 // framing + ?since replay + the reset/gap sentinel, listener isolation, a
 // malformed Host header, the 4xx error branches, the project allowlist, the body
@@ -14,7 +14,8 @@ import { createHmac } from "node:crypto";
 import { request as httpRequest, type Server } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
-import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { openLiveStore, type LiveStore } from "../src/live/store.ts";
@@ -59,6 +60,7 @@ interface Built {
 }
 function build(
   opts: {
+    dbPath?: string;
     allowlist?: string[];
     maxBodyBytes?: number;
     replayLimit?: number;
@@ -68,7 +70,7 @@ function build(
     actorProfiles?: { observe(event: LiveEvent, onUpdate?: (event: LiveEvent) => void): void };
   } = {},
 ): Built {
-  const store = openLiveStore(":memory:");
+  const store = openLiveStore(opts.dbPath ?? ":memory:");
   const { webhookServer, readServer, broadcaster } = createLiveReceiver({
     store,
     routes: opts.routes ?? [
@@ -217,6 +219,52 @@ function rawGet(
   });
 }
 
+test("slow ingestion does not delay the 202 response", async () => {
+  const provider = new GithubWebhookProvider();
+  const adapt = provider.toLiveEvents.bind(provider);
+  provider.toLiveEvents = (payload, ctx) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    return adapt(payload, ctx);
+  };
+  const b = build({
+    routes: [{ pathSegment: "github", provider, sourceId: GITHUB_SOURCE_ID, secrets: [SECRET] }],
+  });
+  const { hook } = await start(b);
+  // Measure when Node hands the response to the socket. The loopback client
+  // shares the server's thread and can itself be stalled by the slow adapter.
+  let elapsed = Infinity;
+  b.webhookServer.once("request", (_req, res) => {
+    const start = performance.now();
+    res.once("finish", () => { elapsed = performance.now() - start; });
+  });
+  try {
+    const response = await postDelivery(hook, {
+      event: "issues", delivery: "slow", payload: issuesOpened(1),
+    });
+    assert.equal(response.status, 202);
+    assert.ok(elapsed < 250, "202 must finish before slow ingestion completes");
+    await until(() => b.store.maxSeq() === 1);
+    assert.equal(b.store.recent(1)[0]?.event_id, "slow");
+  } finally {
+    await stop(b);
+  }
+});
+
+test("a failed durable enqueue never returns 202", async () => {
+  const b = build();
+  b.store.enqueue = () => { throw new Error("queue unavailable"); };
+  const { hook } = await start(b);
+  try {
+    const res = await postDelivery(hook, {
+      event: "issues", delivery: "unavailable", payload: issuesOpened(1),
+    });
+    assert.equal(res.status, 500);
+    assert.equal(b.store.maxSeq(), 0);
+  } finally {
+    await stop(b);
+  }
+});
+
 test("a valid signed delivery is stored once and a redelivery is a no-op", async () => {
   const b = build();
   const { hook } = await start(b);
@@ -227,16 +275,65 @@ test("a valid signed delivery is stored once and a redelivery is a no-op", async
       payload: issuesOpened(1),
     });
     assert.equal(r1.status, 202);
-    assert.equal(b.store.recent(100).length, 1, "stored exactly once before ack");
+    await until(() => b.store.maxSeq() === 1);
     const r2 = await postDelivery(hook, {
       event: "issues",
       delivery: "d-1",
       payload: issuesOpened(1),
     });
     assert.equal(r2.status, 202);
+    await until(() => !b.store.nextDelivery());
     assert.equal(b.store.recent(100).length, 1, "redelivery stored nothing");
   } finally {
     await stop(b);
+  }
+});
+
+test("a failed push stays queued once across restart with no partial rows", async (t) => {
+  const dir = mkdtempSync(resolve(tmpdir(), "live-queue-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = resolve(dir, "live.db");
+  const b = build({ dbPath });
+  const { hook } = await start(b);
+  const append = b.store.append.bind(b.store);
+  let failed = false;
+  b.store.append = (input, ordinal) => {
+    if (ordinal === 1) {
+      failed = true;
+      throw new Error("interrupted push");
+    }
+    return append(input, ordinal);
+  };
+  const delivery = {
+    event: "push", delivery: "pending",
+    payload: { commits: [{ id: "first" }, { id: "second" }], token: "sensitive" },
+  };
+  try {
+    assert.equal((await postDelivery(hook, delivery)).status, 202);
+    await until(() => failed);
+    assert.equal((await postDelivery(hook, delivery)).status, 202);
+    const queued = b.store.nextDelivery()!;
+    assert.equal(queued.ctx.deliveryId, "pending");
+    assert.equal(b.store.nextDelivery(queued.id), undefined);
+    assert.doesNotMatch(JSON.stringify(queued), /sensitive/);
+    assert.equal(b.store.maxSeq(), 0);
+    const later = await postDelivery(hook, {
+      event: "issues", delivery: "later", payload: issuesOpened(1),
+    });
+    assert.equal(later.status, 202);
+    await until(() => b.store.maxSeq() === 1);
+    assert.equal(b.store.recent(1)[0]?.event_id, "later");
+  } finally {
+    await stop(b);
+  }
+
+  const resumed = build({ dbPath });
+  await start(resumed);
+  try {
+    await until(() => !resumed.store.nextDelivery());
+    assert.deepEqual(resumed.store.since(1).map(e => e.target?.external_id), ["first", "second"]);
+  } finally {
+    await stop(resumed);
   }
 });
 
@@ -284,6 +381,7 @@ test("actor profile observer failures never reject a webhook delivery", async ()
       payload: issuesOpened(1),
     });
     assert.equal(res.status, 202);
+    await until(() => b.store.maxSeq() === 1);
     assert.equal(b.store.recent(100).length, 1);
   } finally {
     await stop(b);
@@ -351,6 +449,7 @@ test("an invalid signature is rejected and stores nothing", async () => {
       signed: false,
     });
     assert.equal(missing.status, 401);
+    assert.equal(b.store.nextDelivery(), undefined);
     assert.equal(b.store.recent(100).length, 0);
   } finally {
     await stop(b);
@@ -434,6 +533,7 @@ test("the snapshot returns recent events newest-first plus max_seq", async () =>
   try {
     await postDelivery(hook, { event: "issues", delivery: "d-1", payload: issuesOpened(1) });
     await postDelivery(hook, { event: "issues", delivery: "d-2", payload: issuesOpened(2) });
+    await until(() => b.store.maxSeq() === 2);
     const { status, body } = await getJson(read, "/api/live-snapshot?limit=10");
     assert.equal(status, 200);
     const snap = body as { schema: string; events: { seq: number }[]; max_seq: number };
@@ -453,6 +553,7 @@ test("the snapshot since cursor returns only newer recent events", async () => {
     await postDelivery(hook, { event: "issues", delivery: "d-2", payload: issuesOpened(2) });
     await postDelivery(hook, { event: "issues", delivery: "d-3", payload: issuesOpened(3) });
 
+    await until(() => b.store.maxSeq() === 3);
     const newer = await getJson(read, "/api/live-snapshot?limit=10&since=1");
     assert.equal(newer.status, 200);
     assert.deepEqual(
@@ -596,6 +697,7 @@ test("a multi-event delivery appends each event with its own ordinal and seq", a
     isControlEvent(): boolean {
       return false;
     },
+    projectPath: () => null,
     toLiveEvents(): LiveEventInput[] {
       const mk = (n: number): LiveEventInput => ({
         event_id: "multi-1",
@@ -627,6 +729,7 @@ test("a multi-event delivery appends each event with its own ordinal and seq", a
       body: "{}",
     });
     assert.equal(res.status, 202);
+    await until(() => b.store.maxSeq() === 2);
     const rows = b.store.recent(100);
     assert.equal(rows.length, 2, "both ordinals stored");
     assert.deepEqual(
@@ -639,6 +742,7 @@ test("a multi-event delivery appends each event with its own ordinal and seq", a
       headers: { "content-type": "application/json", "x-test-delivery": "multi-1" },
       body: "{}",
     });
+    await until(() => !b.store.nextDelivery());
     assert.equal(b.store.recent(100).length, 2, "redelivery added nothing");
   } finally {
     await stop(b);
@@ -650,6 +754,7 @@ test("SSE ?since replays only events after the cursor", async () => {
   const { hook, read } = await start(b);
   await postDelivery(hook, { event: "issues", delivery: "d-1", payload: issuesOpened(1) });
   await postDelivery(hook, { event: "issues", delivery: "d-2", payload: issuesOpened(2) });
+  await until(() => b.store.maxSeq() === 2);
   const frames: string[] = [];
   const sse = openSse(read, "/api/live?since=1", frames);
   try {
@@ -665,6 +770,7 @@ test("SSE emits a reset sentinel when the cursor is ahead of the store", async (
   const b = build();
   const { hook, read } = await start(b);
   await postDelivery(hook, { event: "issues", delivery: "d-1", payload: issuesOpened(1) });
+  await until(() => b.store.maxSeq() === 1);
   const frames: string[] = [];
   // Cursor 99 is far ahead of max_seq 1 (restart / heavy prune below cursor).
   const sse = openSse(read, "/api/live?since=99", frames);
@@ -690,6 +796,7 @@ test("SSE emits a gap reset when the backlog exceeds the replay limit", async ()
   for (let i = 1; i <= 5; i++) {
     await postDelivery(hook, { event: "issues", delivery: `d-${i}`, payload: issuesOpened(i) });
   }
+  await until(() => b.store.maxSeq() === 5);
   const frames: string[] = [];
   const sse = openSse(read, "/api/live?since=0", frames);
   try {
@@ -714,6 +821,7 @@ test("SSE emits a gap reset when the cursor predates the retained floor", async 
   for (let i = 1; i <= 8; i++) {
     await postDelivery(hook, { event: "issues", delivery: `d-${i}`, payload: issuesOpened(i) });
   }
+  await until(() => b.store.maxSeq() === 8);
   // Keep seq 5..8. A client resuming from seq 2 is below the retained floor:
   // replaying 5..8 would silently skip 3..4, so the receiver must reset.
   b.store.prune(3650, 4, new Date("2026-06-21T00:00:00Z"));
@@ -747,6 +855,7 @@ test("the project allowlist drops out-of-scope org repos", async () => {
       payload: otherRepo,
     });
     assert.equal(dropped.status, 204);
+    assert.equal(b.store.nextDelivery(), undefined);
     assert.equal(b.store.recent(100).length, 0, "out-of-scope repo not stored");
     const kept = await postDelivery(hook, {
       event: "issues",
@@ -754,6 +863,7 @@ test("the project allowlist drops out-of-scope org repos", async () => {
       payload: issuesOpened(1),
     });
     assert.equal(kept.status, 202);
+    await until(() => b.store.maxSeq() === 1);
     assert.equal(b.store.recent(100).length, 1);
   } finally {
     await stop(b);
@@ -765,6 +875,7 @@ test("the webhook secret never lands in a stored event", async () => {
   const { hook } = await start(b);
   try {
     await postDelivery(hook, { event: "issues", delivery: "d-1", payload: issuesOpened(1) });
+    await until(() => b.store.maxSeq() === 1);
     const dump = JSON.stringify(b.store.recent(100));
     assert.equal(dump.includes(SECRET), false);
   } finally {
@@ -819,6 +930,7 @@ test("live events keep streaming on the same connection after a reset sentinel",
   const b = build();
   const { hook, read } = await start(b);
   await postDelivery(hook, { event: "issues", delivery: "d-1", payload: issuesOpened(1) });
+  await until(() => b.store.maxSeq() === 1);
   const frames: string[] = [];
   // A stale cursor triggers a reset; the server then keeps streaming on the same
   // connection from its head.
@@ -843,6 +955,7 @@ test("a backlog exactly at the replay limit replays in full without a reset", as
   for (let i = 1; i <= 3; i++) {
     await postDelivery(hook, { event: "issues", delivery: `d-${i}`, payload: issuesOpened(i) });
   }
+  await until(() => b.store.maxSeq() === 3);
   const frames: string[] = [];
   const sse = openSse(read, "/api/live?since=0", frames); // 3 backlog rows == replayLimit
   try {
