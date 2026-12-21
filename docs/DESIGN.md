@@ -273,7 +273,7 @@ the store read-only per request and close it.
 | `board` (`sync-daemon.ts`) | Scheduled + manual sync loop, contract emit, sync/config/log/probe control routes | Sole writer of canonical store |
 | `api` (`range-api.ts`) | Range queries, capabilities, stats, graph neighborhood, review/actionable discovery | Read-only canonical store + read-only `contract.json` |
 | `web` (nginx) | Static SPA, `/contract.json(.gz)`, reverse proxy to `api`, `board`, and `live` | Read-only `contract.json` (no DB) |
-| `live` (`live-receiver.ts`) | Webhook verification, append-only `live.db`, SSE + snapshot | Sole writer of `live.db` (no canonical store) |
+| `live` (`live-receiver.ts`) | Webhook verification, delivery queue, append-only `live.db`, SSE + snapshot | Sole writer of `live.db` (no canonical store) |
 | `app-server` (`app-server.ts`) | Single-process standalone server combining `board` + `api` + `/contract.json` | Sole writer (via one lock); read routes open store read-only |
 
 Full port tables, route routing, capability flags, and cadence details live in
@@ -336,7 +336,7 @@ An independent realtime pipeline runs alongside `raw -> canonical DB ->
 contract.json`:
 
 ```text
-GitHub webhook -> HMAC verify -> durable queue in live.db -> 202
+GitHub webhook -> HMAC verify -> durable SQLite queue -> 202
   -> asynchronous ingestion -> append-only live-event/1 -> snapshot + SSE -> Live UI page
 ```
 
@@ -346,8 +346,8 @@ webhooks are not automatically retried on receiver downtime, the feed is
 best-effort freshness; periodic sync remains the system of record.
 
 - **Two-listener trust boundary:** `src/live/receiver.ts` enforces the
-  public/private split in-app on two separate ports sharing one store and
-  broadcaster:
+  public/private split on separate ports and threads. The two listeners share
+  a durable queue.
   - *Webhook listener* (public HTTPS ingress target, loopback-published in
     Compose): serves only `POST /webhooks/<provider>` and `GET /healthz`.
     Verified via constant-time HMAC over raw bytes with dual-secret rotation
@@ -366,15 +366,17 @@ best-effort freshness; periodic sync remains the system of record.
   JSON, delivery identity and project scope, and persists one scrubbed payload
   before returning 202. Ping and out-of-scope deliveries bypass the queue.
   Unsupported actions can be accepted and produce no events. A single consumer
-  resumes on startup, yielding between deliveries. Appending all ordinals and
-  removing the queue entry share one transaction. Failures leave work pending
-  for retry while later deliveries can proceed. Only fresh rows are broadcast.
+  resumes on startup. The queue uses `<LIVE_DB_PATH>.queue.db` so event writes
+  cannot block intake on the SQLite writer lock. Each delivery commits all
+  event ordinals in one transaction before dequeue. A crash between those
+  steps replays through the unique event index. Only fresh rows are broadcast.
+  A failed job gets a later retry time behind currently ready work.
   Snapshot polling and SSE replay read committed events. Neither periodic sync
   nor the Live client can reconstruct a webhook that never reached storage.
 - **Ingestion health:** The read API compares Live status with polled activity
   through [ingest freshness](runtime-control-reference.md#http-routes).
   Quiet periods alone do not imply a stalled receiver.
-- **Least-privilege receiver:** Holds only `live.db` and the webhook secret (via
+- **Least-privilege receiver:** Holds the Live databases and webhook secret (via
   env interpolation, not the repo `.env` file). It has no canonical DB handle,
   no provider token, no config mount, and runs with a read-only rootfs, dropped
   capabilities, and bounded memory/CPU.

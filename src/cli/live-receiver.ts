@@ -1,18 +1,20 @@
 // CLI entrypoint for the live receiver service (Docker `SYNC_MODE=live`). Reads
 // config from the environment BY NAME only — the webhook secret(s), the live DB
-// path, the bind host, the reads + webhook ports, and the optional project
+// path (also used for the adjacent delivery queue), the bind host, the reads + webhook ports, and the optional project
 // allowlist — and wires the GitHub provider. It opens ONLY the live store; it
 // never touches the canonical store, a provider token, or config. Binds loopback
 // by default; the Docker entrypoint sets LIVE_BIND_HOST so the separate nginx
 // container can proxy /api/live* and the host Funnel can reach /webhooks. The
 // two listeners (reads vs webhooks) are bound on separate ports so the public
 // Funnel surface carries no read routes (see src/live/receiver.ts).
+import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import { log } from "../log.ts";
 import { openLiveStore } from "../live/store.ts";
 import { createGithubActorProfileObserver } from "../live/actor-profiles.ts";
-import { GithubWebhookProvider, GITHUB_SOURCE_ID } from "../live/github.ts";
-import { createLiveReceiver, type ProviderRoute } from "../live/receiver.ts";
+import { githubRoute } from "../live/github.ts";
+import { DeliveryQueue } from "../live/queue.ts";
+import { createLiveReader, type IngressNotice } from "../live/receiver.ts";
 import { resolvePruneConfig, startPruneTimer } from "../live/prune.ts";
 
 function nonEmpty(...values: (string | undefined)[]): string[] {
@@ -65,23 +67,35 @@ export function resolveLiveConfig(
   };
 }
 
+export function startWebhookWorker(cfg: LiveConfig, onIngress: (notice: IngressNotice) => void) {
+  if (!cfg.dbPath || cfg.dbPath === ":memory:") {
+    throw new Error("Live webhook intake requires a file-backed LIVE_DB_PATH");
+  }
+  const worker = new Worker(new URL("../live/webhook-worker.ts", import.meta.url), {
+    workerData: cfg,
+    env: {},
+  });
+  worker.on("message", (notice: IngressNotice | { type: "listening"; port: number }) => {
+    if (notice.type === "listening") {
+      log.info(`[live] webhooks on ${cfg.host}:${notice.port}`);
+    } else {
+      onIngress(notice);
+    }
+  });
+  return worker;
+}
+
 export function main(): void {
   const cfg = resolveLiveConfig();
   for (const w of cfg.warnings) log.warn(`[live] ${w}`);
 
   const store = openLiveStore(cfg.dbPath);
   const actorProfiles = createGithubActorProfileObserver(store);
-  const routes: ProviderRoute[] = [
-    {
-      pathSegment: "github",
-      provider: new GithubWebhookProvider(),
-      sourceId: GITHUB_SOURCE_ID,
-      secrets: cfg.githubSecrets,
-    },
-  ];
-  const { webhookServer, readServer, broadcaster } = createLiveReceiver({
+  const queue = new DeliveryQueue(cfg.dbPath);
+  const { readServer, broadcaster, onIngress } = createLiveReader({
+    queue,
     store,
-    routes,
+    routes: [githubRoute([])],
     projectAllowlist: cfg.allowlist,
     actorProfiles,
   });
@@ -92,22 +106,21 @@ export function main(): void {
   readServer.listen(cfg.port, cfg.host, () => {
     log.info(`[live] reads (/api/live*) on ${cfg.host}:${cfg.port}`);
   });
-  webhookServer.listen(cfg.webhookPort, cfg.host, () => {
-    log.info(
-      `[live] webhooks (/webhooks/*) on ${cfg.host}:${cfg.webhookPort}, ` +
-        `db ${cfg.dbPath} (allowlist: ` +
-        `${cfg.allowlist.length ? cfg.allowlist.join(",") : "all"}, ` +
-        `ttl ${pruneConfig.ttlDays}d, cap ${pruneConfig.maxRows})`,
-    );
-  });
+  const worker = startWebhookWorker(cfg, onIngress);
+  log.info(
+    `[live] db ${cfg.dbPath} (allowlist: ` +
+      `${cfg.allowlist.length ? cfg.allowlist.join(",") : "all"}, ` +
+      `ttl ${pruneConfig.ttlDays}d, cap ${pruneConfig.maxRows})`,
+  );
 
   const shutdown = (sig: string): void => {
     log.info(`[live] ${sig} received; shutting down`);
     stopPrune();
     actorProfiles.close?.();
     broadcaster.closeAll();
-    webhookServer.close();
+    worker.postMessage("close");
     readServer.close();
+    queue.close();
     store.close();
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));

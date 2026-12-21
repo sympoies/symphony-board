@@ -10,7 +10,6 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { scrubSecrets, type AdaptCtx } from "./provider.ts";
 import {
   LIVE_EVENT_SCHEMA,
   stripNul,
@@ -26,7 +25,7 @@ const SCHEMA_FILE = resolve(__dirname, "schema.sql");
 
 // The live store owns its own version cursor (PRAGMA user_version), independent
 // of the canonical store's schema version.
-const LIVE_SCHEMA_VERSION = 3;
+const LIVE_SCHEMA_VERSION = 2;
 export const DEFAULT_RECENT_LIMIT = 200;
 export const DEFAULT_SINCE_LIMIT = 1000;
 // Fixed per-row allowance for the small JSON columns (actor, target, title, …)
@@ -337,49 +336,9 @@ export class LiveStore {
     return events.map((ev) => this.#hydrateEventFromProfiles(ev, profiles));
   }
 
-  enqueue(route: string, ctx: AdaptCtx, payload: unknown): void {
-    this.#db.prepare(
-      `INSERT INTO live_delivery
-         (source_id, delivery_id, route, received_at, event_header, hook_id, payload_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(source_id, delivery_id) DO NOTHING`,
-    ).run(
-      ctx.sourceId, ctx.deliveryId, route, ctx.receivedAt, ctx.eventHeader,
-      ctx.hookId ?? null, JSON.stringify(scrubSecrets(payload)),
-    );
-  }
-
-  nextDelivery(after = 0) {
-    const row = this.#db.prepare(
-      "SELECT * FROM live_delivery WHERE id > ? ORDER BY id LIMIT 1",
-    ).get(after) as {
-      id: number;
-      route: string;
-      source_id: string;
-      delivery_id: string;
-      received_at: string;
-      event_header: string;
-      hook_id: string | null;
-      payload_json: string;
-    } | undefined;
-    if (!row) return undefined;
-    return {
-      id: row.id,
-      route: row.route,
-      ctx: {
-        sourceId: row.source_id,
-        deliveryId: row.delivery_id,
-        receivedAt: row.received_at,
-        eventHeader: row.event_header,
-        hookId: row.hook_id,
-      },
-      payload: JSON.parse(row.payload_json) as unknown,
-    };
-  }
-
-  // Commit all ordinals and remove the queue row together. A restart sees
-  // either the original delivery or its events, never a partially applied push.
-  completeDelivery(id: number, inputs: LiveEventInput[]): LiveEvent[] {
+  // Commit every ordinal before acknowledging the job to the separate queue.
+  // A crash between commit and dequeue replays through the unique event index.
+  appendDelivery(inputs: LiveEventInput[]): LiveEvent[] {
     const appended: LiveEvent[] = [];
     this.#db.exec("BEGIN IMMEDIATE");
     try {
@@ -387,7 +346,6 @@ export class LiveStore {
         const event = this.append(input, ordinal);
         if (event) appended.push(event);
       });
-      this.#db.prepare("DELETE FROM live_delivery WHERE id = ?").run(id);
       this.#db.exec("COMMIT");
       return appended;
     } catch (error) {

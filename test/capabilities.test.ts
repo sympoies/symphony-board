@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { buildListeners } from "./helpers/live-receiver.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { createRangeApiServer } from "../src/cli/range-api.ts";
 import { openSqliteStore } from "../src/db/sqlite.ts";
-import { createLiveReceiver, type ProviderRoute } from "../src/live/receiver.ts";
+import type { ProviderRoute } from "../src/live/receiver.ts";
 import { openLiveStore, type LiveStore } from "../src/live/store.ts";
 import type { LiveEventInput } from "../src/live/types.ts";
 import type { VerifyResult } from "../src/live/verify.ts";
@@ -194,7 +195,7 @@ test("capabilities summarizes a reachable Live receiver without credential mater
     sourceId: "github:github.com",
     secrets: ["secret-that-must-not-leak"],
   };
-  const { webhookServer, readServer, broadcaster } = createLiveReceiver({ store, routes: [route], projectAllowlist: ["example/repo", "other/repo"] });
+  const { webhookServer, readServer, broadcaster } = buildListeners({ store, routes: [route], projectAllowlist: ["example/repo", "other/repo"] });
   const liveBase = await listen(readServer);
   try {
     const caps = await buildCapabilities({

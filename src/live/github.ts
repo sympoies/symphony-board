@@ -23,6 +23,16 @@ import { verifyGithubSignature, type VerifyResult } from "./verify.ts";
 
 export const GITHUB_SOURCE_ID = "github:github.com";
 
+// Both threads must agree on the persisted route and source identity.
+export function githubRoute(secrets: readonly string[]) {
+  return {
+    pathSegment: "github",
+    provider: new GithubWebhookProvider(),
+    sourceId: GITHUB_SOURCE_ID,
+    secrets,
+  };
+}
+
 // Decision (#316 item 11): "labeled"/"unlabeled" are deliberately NOT surfaced
 // in the realtime feed. Label churn is high-volume and low-signal (bots relabel
 // constantly), and the canonical sync already reflects the resulting label state

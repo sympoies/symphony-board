@@ -4,13 +4,13 @@
 // external monitor needs: last accepted / rejected delivery times, the rejected
 // status, rolling-window counts, and the store's newest received event.
 import { test } from "node:test";
+import { buildListeners } from "./helpers/live-receiver.ts";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { openLiveStore } from "../src/live/store.ts";
 import { GithubWebhookProvider, GITHUB_SOURCE_ID } from "../src/live/github.ts";
-import { createLiveReceiver } from "../src/live/receiver.ts";
 
 const SECRET = "status-secret";
 
@@ -66,7 +66,7 @@ async function status(read: string): Promise<{ status: number; body: any }> {
 test("live-status reports accepted and rejected deliveries with a rolling window", async () => {
   let nowMs = Date.parse("2026-10-15T08:00:00.000Z");
   const store = openLiveStore(":memory:");
-  const { webhookServer, readServer, broadcaster } = createLiveReceiver({
+  const { webhookServer, readServer, broadcaster } = buildListeners({
     store,
     routes: [{ pathSegment: "github", provider: new GithubWebhookProvider(), sourceId: GITHUB_SOURCE_ID, secrets: [SECRET] }],
     now: () => nowMs,
@@ -125,7 +125,7 @@ test("live-status reports accepted and rejected deliveries with a rolling window
 
 test("live-status is served only on the read listener", async () => {
   const store = openLiveStore(":memory:");
-  const { webhookServer, readServer, broadcaster } = createLiveReceiver({
+  const { webhookServer, readServer, broadcaster } = buildListeners({
     store,
     routes: [{ pathSegment: "github", provider: new GithubWebhookProvider(), sourceId: GITHUB_SOURCE_ID, secrets: [SECRET] }],
   });

@@ -1,14 +1,17 @@
 // Acceptance for the least-privilege live receiver. Boots the real servers on
 // 127.0.0.1:0 (modeled on app-server.test.ts) and drives signed webhook
 // deliveries, the SSE stream, the snapshot, and healthz. Network-free (loopback
-// inbound only). The receiver is split into two listeners that share one store +
-// broadcaster: a public webhook listener (POST /webhooks/*) and a tailnet-only
+// inbound only). The receiver is split into two listeners that share one queue:
+// a public webhook listener (POST /webhooks/*) and a tailnet-only
 // read listener (/api/live*). Asserts: enqueue-before-202-ack, dedupe + no
 // redelivery rebroadcast, multi-event ordinals, ping, signature rejection, SSE
 // framing + ?since replay + the reset/gap sentinel, listener isolation, a
 // malformed Host header, the 4xx error branches, the project allowlist, the body
 // cap, and the hard isolation invariant (no canonical store / token / config).
 import { test } from "node:test";
+import { buildListeners } from "./helpers/live-receiver.ts";
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { request as httpRequest, type Server } from "node:http";
@@ -18,10 +21,12 @@ import { tmpdir } from "node:os";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { startWebhookWorker, resolveLiveConfig } from "../src/cli/live-receiver.ts";
+import { DeliveryQueue } from "../src/live/queue.ts";
 import { openLiveStore, type LiveStore } from "../src/live/store.ts";
-import { GithubWebhookProvider, GITHUB_SOURCE_ID } from "../src/live/github.ts";
+import { githubRoute, GithubWebhookProvider, GITHUB_SOURCE_ID } from "../src/live/github.ts";
 import {
-  createLiveReceiver,
+  createLiveReader,
   type ProviderRoute,
 } from "../src/live/receiver.ts";
 import { headerValue, type WebhookProvider } from "../src/live/provider.ts";
@@ -53,6 +58,7 @@ async function until(
 }
 
 interface Built {
+  queue: DeliveryQueue;
   store: LiveStore;
   webhookServer: Server;
   readServer: Server;
@@ -71,7 +77,7 @@ function build(
   } = {},
 ): Built {
   const store = openLiveStore(opts.dbPath ?? ":memory:");
-  const { webhookServer, readServer, broadcaster } = createLiveReceiver({
+  const { webhookServer, readServer, broadcaster, queue } = buildListeners({
     store,
     routes: opts.routes ?? [
       {
@@ -88,7 +94,7 @@ function build(
     replayMaxBytes: opts.replayMaxBytes,
     actorProfiles: opts.actorProfiles,
   });
-  return { store, webhookServer, readServer, broadcaster };
+  return { store, webhookServer, readServer, broadcaster, queue };
 }
 async function start(b: Built): Promise<{ hook: string; read: string }> {
   return { hook: await listen(b.webhookServer), read: await listen(b.readServer) };
@@ -250,9 +256,85 @@ test("slow ingestion does not delay the 202 response", async () => {
   }
 });
 
+test("a locked event writer cannot delay another delivery", async (t) => {
+  const dir = mkdtempSync(resolve(tmpdir(), "live-intake-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = resolve(dir, "live.db");
+  const store = openLiveStore(dbPath);
+  const queue = new DeliveryQueue(dbPath);
+  const { readServer, onIngress } = createLiveReader({
+    store, queue,
+    routes: [githubRoute([])],
+  });
+  await listen(readServer);
+  const cfg = resolveLiveConfig({ LIVE_DB_PATH: dbPath, WEBHOOK_GITHUB_SECRET: SECRET });
+  const worker = startWebhookWorker({ ...cfg, webhookPort: 0 }, onIngress);
+  const [ready] = await once(worker, "message");
+  const hook = `http://${cfg.host}:${ready.port}`;
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  let acknowledgedDuringWrite = false;
+  const append = store.append.bind(store);
+  store.append = (input, ordinal) => {
+    if (input.event_id === "first") {
+      Atomics.store(gate, 0, 1);
+      Atomics.notify(gate, 0);
+      Atomics.wait(gate, 0, 1, 1500);
+      acknowledgedDuringWrite = Atomics.load(gate, 0) === 2;
+    }
+    return append(input, ordinal);
+  };
+  const client = new Worker(new URL("./fixtures/live-client.ts", import.meta.url), {
+    workerData: { hook, secret: SECRET, gate },
+  });
+  try {
+    const [reply] = await once(client, "message");
+    assert.equal(reply.first, 202);
+    assert.equal(reply.second, 202);
+    assert.ok(reply.elapsed < 750, "second 202 must arrive during first ingestion");
+    await until(() => store.maxSeq() === 2);
+    assert.ok(acknowledgedDuringWrite);
+    assert.deepEqual(store.since(0).map(e => e.event_id), ["first", "second"]);
+  } finally {
+    await client.terminate();
+    worker.postMessage("close");
+    await once(worker, "exit");
+    await close(readServer);
+    queue.close();
+    store.close();
+  }
+});
+
+test("slow failures cannot starve later queued work", async () => {
+  const b = build();
+  const attempts: string[] = [];
+  const append = b.store.append.bind(b.store);
+  b.store.append = (input, ordinal) => {
+    attempts.push(input.event_id);
+    if (input.event_id !== "healthy" && attempts.length <= 2) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+      throw new Error("slow failure");
+    }
+    return append(input, ordinal);
+  };
+  for (const deliveryId of ["a", "b", "healthy"]) {
+    b.queue.enqueue("github", {
+      sourceId: GITHUB_SOURCE_ID, deliveryId, receivedAt: new Date().toISOString(),
+      eventHeader: "issues",
+    }, issuesOpened(1));
+  }
+  await start(b);
+  try {
+    await until(() => attempts.length >= 3);
+    assert.equal(attempts[2], "healthy", "process later rows before retrying failures");
+    assert.equal(b.store.since(0)[0]?.event_id, "healthy");
+  } finally {
+    await stop(b);
+  }
+});
+
 test("a failed durable enqueue never returns 202", async () => {
   const b = build();
-  b.store.enqueue = () => { throw new Error("queue unavailable"); };
+  b.queue.enqueue = () => { throw new Error("queue unavailable"); };
   const { hook } = await start(b);
   try {
     const res = await postDelivery(hook, {
@@ -282,7 +364,7 @@ test("a valid signed delivery is stored once and a redelivery is a no-op", async
       payload: issuesOpened(1),
     });
     assert.equal(r2.status, 202);
-    await until(() => !b.store.nextDelivery());
+    await until(() => !b.queue.nextDelivery());
     assert.equal(b.store.recent(100).length, 1, "redelivery stored nothing");
   } finally {
     await stop(b);
@@ -312,9 +394,9 @@ test("a failed push stays queued once across restart with no partial rows", asyn
     assert.equal((await postDelivery(hook, delivery)).status, 202);
     await until(() => failed);
     assert.equal((await postDelivery(hook, delivery)).status, 202);
-    const queued = b.store.nextDelivery()!;
+    const queued = b.queue.nextDelivery()!;
     assert.equal(queued.ctx.deliveryId, "pending");
-    assert.equal(b.store.nextDelivery(queued.id), undefined);
+    assert.equal(queued.id, 1, "redelivery did not replace the deferred job");
     assert.doesNotMatch(JSON.stringify(queued), /sensitive/);
     assert.equal(b.store.maxSeq(), 0);
     const later = await postDelivery(hook, {
@@ -330,7 +412,7 @@ test("a failed push stays queued once across restart with no partial rows", asyn
   const resumed = build({ dbPath });
   await start(resumed);
   try {
-    await until(() => !resumed.store.nextDelivery());
+    await until(() => !resumed.queue.nextDelivery(), 500);
     assert.deepEqual(resumed.store.since(1).map(e => e.target?.external_id), ["first", "second"]);
   } finally {
     await stop(resumed);
@@ -449,7 +531,7 @@ test("an invalid signature is rejected and stores nothing", async () => {
       signed: false,
     });
     assert.equal(missing.status, 401);
-    assert.equal(b.store.nextDelivery(), undefined);
+    assert.equal(b.queue.nextDelivery(), undefined);
     assert.equal(b.store.recent(100).length, 0);
   } finally {
     await stop(b);
@@ -742,7 +824,7 @@ test("a multi-event delivery appends each event with its own ordinal and seq", a
       headers: { "content-type": "application/json", "x-test-delivery": "multi-1" },
       body: "{}",
     });
-    await until(() => !b.store.nextDelivery());
+    await until(() => !b.queue.nextDelivery());
     assert.equal(b.store.recent(100).length, 2, "redelivery added nothing");
   } finally {
     await stop(b);
@@ -855,7 +937,7 @@ test("the project allowlist drops out-of-scope org repos", async () => {
       payload: otherRepo,
     });
     assert.equal(dropped.status, 204);
-    assert.equal(b.store.nextDelivery(), undefined);
+    assert.equal(b.queue.nextDelivery(), undefined);
     assert.equal(b.store.recent(100).length, 0, "out-of-scope repo not stored");
     const kept = await postDelivery(hook, {
       event: "issues",
@@ -897,6 +979,7 @@ test("the webhook listener bounds ingress; the read listener disables the reques
       "an SSE stream must not be killed by a request timeout",
     );
   } finally {
+    b.queue.close();
     b.store.close();
   }
 });
@@ -975,6 +1058,8 @@ test("the receiver imports no canonical store, token, or config", () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const files = [
     "src/live/receiver.ts",
+    "src/live/webhook-worker.ts",
+    "src/live/queue.ts",
     "src/live/broadcaster.ts",
     "src/cli/live-receiver.ts",
   ];

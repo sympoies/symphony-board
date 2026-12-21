@@ -6,20 +6,6 @@
 -- ISO-8601 TEXT (never epoch ints), matching the canonical store convention.
 PRAGMA foreign_keys = ON;
 
--- One verified, scrubbed payload per pending delivery. The queue has its
--- own FIFO cursor so unprocessed deliveries never advance the SSE cursor.
-CREATE TABLE IF NOT EXISTS live_delivery (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  source_id TEXT NOT NULL,
-  delivery_id TEXT NOT NULL,
-  route TEXT NOT NULL,
-  received_at TEXT NOT NULL,
-  event_header TEXT NOT NULL,
-  hook_id TEXT,
-  payload_json TEXT NOT NULL,
-  UNIQUE (source_id, delivery_id)
-);
-
 CREATE TABLE IF NOT EXISTS live_event (
   -- Monotonic append id. Surfaced as the SSE `id:` / `Last-Event-ID` cursor;
   -- AUTOINCREMENT so a seq is never reused, even after a prune.
