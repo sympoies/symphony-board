@@ -26,6 +26,7 @@
     }
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
+    html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -76,8 +77,44 @@
       border: 1px solid var(--border); box-shadow: 0 24px 60px rgba(0,0,0,.45);
     }
     .shot figcaption { text-align: center; color: var(--muted); font-size: .9rem; margin-top: 12px; }
-    .shot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
-    .shot-grid figure:last-child { grid-column: 1 / -1; width: calc(50% - 12px); justify-self: center; }
+    .shot-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+    .preview { display: block; position: relative; border-radius: var(--radius); cursor: zoom-in; }
+    .preview:hover img { border-color: var(--accent); }
+    .preview:focus-visible, .viewer :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    .preview svg {
+      position: absolute; right: 10px; bottom: 10px; width: 30px; height: 30px; padding: 7px;
+      border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg);
+    }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+    /* Screenshot viewer */
+    .viewer {
+      inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+      margin: 0; padding: 0; border: 0; outline: 0; background: none; color: var(--fg);
+    }
+    .viewer[open] { display: flex; flex-direction: column; }
+    .viewer::backdrop { background: #010b14; }
+    .viewer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding: 12px 16px; }
+    .viewer-bar p { flex: 1 1 260px; margin: 0; font-size: .92rem; line-height: 1.45; }
+    .viewer-bar button {
+      min-height: 40px; padding: 0 16px; border: 1px solid var(--border); border-radius: 999px;
+      background: var(--panel); color: var(--fg); font: inherit; font-size: .92rem; font-weight: 600; cursor: pointer;
+    }
+    .viewer-bar button:hover { background: var(--panel-2); }
+    .viewer-stage { position: relative; flex: 1; min-height: 0; margin: 0 16px 16px; }
+    .viewer .viewer-stage:focus-visible { outline-offset: 0; }
+    .viewer-stage img {
+      position: absolute; inset: 0; margin: auto; width: auto; height: auto;
+      max-width: 100%; max-height: 100%; cursor: zoom-in;
+    }
+    /* Captures hold 2x pixels: --w is the CSS width they were taken at. */
+    .viewer.full .viewer-stage { overflow: auto; overscroll-behavior: contain; }
+    .viewer.full .viewer-stage img {
+      position: static; display: block; width: calc(var(--w) * 2px); max-width: none; max-height: none; cursor: zoom-out;
+    }
+    @media (max-width: 1024px) and (min-resolution: 2dppx) {
+      .viewer.full .viewer-stage img { width: calc(var(--w) * 1px); }
+    }
 
     /* Sections */
     section { padding: 52px 0; }
@@ -152,7 +189,6 @@
 
     @media (max-width: 600px) {
       .shot-grid { grid-template-columns: 1fr; }
-      .shot-grid figure:last-child { width: 100%; }
       nav.top { display: none; }
       .hero { padding-top: 34px; }
     }
@@ -189,13 +225,15 @@
 
     <div class="shot">
       <figure>
-        <a href="./demo/">
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="./screenshots/activity-dark.webp" />
-            <source media="(prefers-color-scheme: light)" srcset="./screenshots/activity-light.webp" />
-            <img src="./screenshots/activity-light.webp" alt="Activity feed with a daily event chart and rankings by source and author." width="1512" height="945" />
-          </picture>
-        </a>
+          <a class="preview" href="./screenshots/activity-light.webp">
+            <span class="sr-only">View full size:</span>
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="./screenshots/activity-dark.webp" />
+              <source media="(prefers-color-scheme: light)" srcset="./screenshots/activity-light.webp" />
+              <img src="./screenshots/activity-light.webp" alt="Activity feed with a daily event chart and rankings by source and author." width="1512" height="945" />
+            </picture>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 1h5v5M15 1 9.5 6.5M6 15H1v-5M1 15l5.5-5.5" /></svg>
+          </a>
         <figcaption>Activity brings cross-provider events and their range summaries into one view. Screenshots use fictional demo data.</figcaption>
       </figure>
     </div>
@@ -239,27 +277,39 @@
       <p class="sub">Choose one of these tabs in the live demo.</p>
       <div class="shot shot-grid">
         <figure>
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="./screenshots/commits-dark.webp" />
-            <source media="(prefers-color-scheme: light)" srcset="./screenshots/commits-light.webp" />
-            <img src="./screenshots/commits-light.webp" alt="Commits with daily volume, repository and author rankings, and a chronological commit list." width="1512" height="945" loading="lazy" />
-          </picture>
+          <a class="preview" href="./screenshots/commits-light.webp">
+            <span class="sr-only">View full size:</span>
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="./screenshots/commits-dark.webp" />
+              <source media="(prefers-color-scheme: light)" srcset="./screenshots/commits-light.webp" />
+              <img src="./screenshots/commits-light.webp" alt="Commits with daily volume, repository and author rankings, and a chronological commit list." width="1512" height="945" loading="lazy" />
+            </picture>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 1h5v5M15 1 9.5 6.5M6 15H1v-5M1 15l5.5-5.5" /></svg>
+          </a>
           <figcaption>Commits pairs a chronological log with daily volume and repository and author rankings.</figcaption>
         </figure>
         <figure>
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="./screenshots/board-dark.webp" />
-            <source media="(prefers-color-scheme: light)" srcset="./screenshots/board-light.webp" />
-            <img src="./screenshots/board-light.webp" alt="Board with separate lanes for Trackers, Open, Closed, Follow-up, and Change requests." width="2320" height="1080" loading="lazy" />
-          </picture>
+          <a class="preview" href="./screenshots/board-light.webp">
+            <span class="sr-only">View full size:</span>
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="./screenshots/board-dark.webp" />
+              <source media="(prefers-color-scheme: light)" srcset="./screenshots/board-light.webp" />
+              <img src="./screenshots/board-light.webp" alt="Board with separate lanes for Trackers, Open, Closed, Follow-up, and Change requests." width="2288" height="1430" loading="lazy" />
+            </picture>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 1h5v5M15 1 9.5 6.5M6 15H1v-5M1 15l5.5-5.5" /></svg>
+          </a>
           <figcaption>Board keeps program trackers and follow-ups in view alongside open and closed work.</figcaption>
         </figure>
         <figure>
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="./screenshots/graph-dark.webp" />
-            <source media="(prefers-color-scheme: light)" srcset="./screenshots/graph-light.webp" />
-            <img src="./screenshots/graph-light.webp" alt="Relationship Graph with a searchable item list, relation filters, and linked work-item cards on a canvas." width="1512" height="945" loading="lazy" />
-          </picture>
+          <a class="preview" href="./screenshots/graph-light.webp">
+            <span class="sr-only">View full size:</span>
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="./screenshots/graph-dark.webp" />
+              <source media="(prefers-color-scheme: light)" srcset="./screenshots/graph-light.webp" />
+              <img src="./screenshots/graph-light.webp" alt="Relationship Graph with a searchable item list, relation filters, and linked work-item cards on a canvas." width="1512" height="945" loading="lazy" />
+            </picture>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 1h5v5M15 1 9.5 6.5M6 15H1v-5M1 15l5.5-5.5" /></svg>
+          </a>
           <figcaption>Graph connects issues and change requests. Filter by relationship type or focus on one item.</figcaption>
         </figure>
       </div>
@@ -324,5 +374,65 @@
       </div>
     </footer>
   </div>
+
+  <dialog class="viewer" id="viewer" aria-labelledby="viewer-caption" tabindex="-1">
+    <div class="viewer-bar">
+      <p id="viewer-caption"></p>
+      <button type="button" id="viewer-zoom">Full size</button>
+      <button type="button" id="viewer-close">Close</button>
+    </div>
+    <div class="viewer-stage" id="viewer-stage" role="region" aria-label="Screenshot" tabindex="0"></div>
+  </dialog>
+
+  <script>
+    // Without this script each preview stays a plain link to its image file.
+    const viewer = document.getElementById("viewer");
+    const stage = document.getElementById("viewer-stage");
+    const caption = document.getElementById("viewer-caption");
+    const zoom = document.getElementById("viewer-zoom");
+
+    function setFull(full, x = 0, y = 0) {
+      viewer.classList.toggle("full", full);
+      zoom.textContent = full ? "Fit to window" : "Full size";
+      stage.scrollTo(x * stage.scrollWidth - stage.clientWidth / 2, y * stage.scrollHeight - stage.clientHeight / 2);
+    }
+
+    for (const link of document.querySelectorAll("a.preview")) {
+      link.setAttribute("role", "button");
+      link.setAttribute("aria-haspopup", "dialog");
+      link.addEventListener("click", (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) return; // keep "open in a new tab"
+        event.preventDefault();
+        // The copied picture element keeps following the light or dark theme.
+        const picture = link.querySelector("picture").cloneNode(true);
+        const image = picture.querySelector("img");
+        image.loading = "eager";
+        viewer.style.setProperty("--w", image.getAttribute("width"));
+        stage.replaceChildren(picture);
+        caption.textContent = link.closest("figure").querySelector("figcaption").textContent;
+        link.focus({ preventScroll: true }); // Safari does not focus a clicked link; close() returns focus here
+        viewer.showModal();
+        viewer.focus(); // Tab then goes to the buttons, and a held Enter presses none of them
+        setFull(false);
+      });
+      // Links only answer Enter; a button also answers Space.
+      link.addEventListener("keydown", (event) => {
+        if (event.key !== " ") return;
+        event.preventDefault();
+        if (!event.repeat) link.click();
+      });
+    }
+
+    zoom.addEventListener("click", () => setFull(!viewer.classList.contains("full")));
+    viewer.addEventListener("click", (event) => {
+      if (event.target.matches("img")) {
+        const box = event.target.getBoundingClientRect();
+        setFull(!viewer.classList.contains("full"),
+          (event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height);
+      } else if (event.target.id === "viewer-close" || !event.target.closest("p, button")) {
+        viewer.close(); // the close button, or the backdrop around the image
+      }
+    });
+  </script>
 </body>
 </html>

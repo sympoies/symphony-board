@@ -12,7 +12,8 @@ const origin = "https://demo.invalid";
 const shots = [
   { name: "activity", tab: "Activity", ready: ".activity-list [role=listitem]", width: 1512, height: 945 },
   { name: "commits", tab: "Commits", ready: ".commit-row", width: 1512, height: 945 },
-  { name: "board", tab: "Board", ready: ".board-lanes", width: 2320, height: 1080 },
+  // The narrowest 16:10 viewport that fits all five fixed-width lanes.
+  { name: "board", tab: "Board", ready: ".board-lanes", width: 2288, height: 1430 },
   { name: "graph", tab: "Graph", ready: ".react-flow__node", width: 1512, height: 945 },
   { name: "work-activity", tab: "Activity", ready: ".activity-list [role=listitem]", width: 1400, height: 875 },
 ];
