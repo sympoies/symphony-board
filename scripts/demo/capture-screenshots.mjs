@@ -9,13 +9,14 @@ import { chromium } from "playwright";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const out = join(root, "site/screenshots");
 const origin = "https://demo.invalid";
+// The project page is always dark, so views shown only there have no light capture.
 const shots = [
-  { name: "activity", tab: "Activity", ready: ".activity-list [role=listitem]", width: 1512, height: 945 },
+  { name: "activity", tab: "Activity", ready: ".activity-list [role=listitem]", width: 1512, height: 945, light: true },
   { name: "commits", tab: "Commits", ready: ".commit-row", width: 1512, height: 945 },
   // The narrowest 16:10 viewport that fits all five fixed-width lanes.
   { name: "board", tab: "Board", ready: ".board-lanes", width: 2288, height: 1430 },
   { name: "graph", tab: "Graph", ready: ".react-flow__node", width: 1512, height: 945 },
-  { name: "work-activity", tab: "Activity", ready: ".activity-list [role=listitem]", width: 1400, height: 875 },
+  { name: "work-activity", tab: "Activity", ready: ".activity-list [role=listitem]", width: 1400, height: 875, light: true },
 ];
 
 // Use only the checked-in synthetic UI sample, never the real-data Pages
@@ -57,7 +58,8 @@ try {
   const captured = [];
   try {
     for (const scheme of ["light", "dark"]) {
-      for (const { name, tab, ready, width, height } of shots) {
+      for (const { name, tab, ready, width, height, light } of shots) {
+        if (scheme === "light" && !light) continue;
         const page = await browser.newPage({
           viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2,
           locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce", serviceWorkers: "block",
