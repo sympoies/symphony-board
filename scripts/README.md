@@ -54,8 +54,9 @@ light and dark images before committing them, especially if the sample changed.
 - `site/screenshots/{activity,commits,graph}-{light,dark}.webp` are
   3024 × 1890 captures (1512 × 945 at 2×). The README and Pages share the
   Activity hero.
-- `site/screenshots/board-{light,dark}.webp` are 4640 × 2160 (2320 × 1080 at
-  2×) so all five lanes fit.
+- `site/screenshots/board-{light,dark}.webp` are 4576 × 2860 (2288 × 1430 at
+  2×), the narrowest 16:10 viewport that fits all five lanes. Keep every
+  capture at 16:10 so the previews on Pages line up.
 - `site/screenshots/work-activity-{light,dark}.webp` are 2800 × 1750
   (1400 × 875 at 2×) and are the export pair for the Work page.
 
