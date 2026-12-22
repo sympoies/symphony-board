@@ -69,7 +69,7 @@
     .btn-ghost:hover { background: rgba(255,255,255,.08); }
     .pill { display: inline-block; margin: 0 0 22px; padding: 5px 14px; border: 1px solid var(--border); border-radius: 999px; color: var(--accent-2); font-size: .82rem; font-weight: 600; letter-spacing: .4px; text-transform: uppercase; background: rgba(127,219,202,.06); }
 
-    /* Screenshot */
+    /* Screenshots: always the dark captures, because this page is dark in both system themes. */
     .shot { margin: 44px 0 12px; }
     .shot figure { margin: 0; }
     .shot img {
@@ -225,13 +225,9 @@
 
     <div class="shot">
       <figure>
-          <a class="preview" href="./screenshots/activity-light.webp">
+          <a class="preview" href="./screenshots/activity-dark.webp">
             <span class="sr-only">View full size:</span>
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="./screenshots/activity-dark.webp" />
-              <source media="(prefers-color-scheme: light)" srcset="./screenshots/activity-light.webp" />
-              <img src="./screenshots/activity-light.webp" alt="Activity feed with a daily event chart and rankings by source and author." width="1512" height="945" />
-            </picture>
+            <img src="./screenshots/activity-dark.webp" alt="Activity feed with a daily event chart and rankings by source and author." width="1512" height="945" />
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 1h5v5M15 1 9.5 6.5M6 15H1v-5M1 15l5.5-5.5" /></svg>
           </a>
         <figcaption>Activity brings cross-provider events and their range summaries into one view. Screenshots use fictional demo data.</figcaption>
@@ -277,37 +273,25 @@
       <p class="sub">Choose one of these tabs in the live demo.</p>
       <div class="shot shot-grid">
         <figure>
-          <a class="preview" href="./screenshots/commits-light.webp">
+          <a class="preview" href="./screenshots/commits-dark.webp">
             <span class="sr-only">View full size:</span>
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="./screenshots/commits-dark.webp" />
-              <source media="(prefers-color-scheme: light)" srcset="./screenshots/commits-light.webp" />
-              <img src="./screenshots/commits-light.webp" alt="Commits with daily volume, repository and author rankings, and a chronological commit list." width="1512" height="945" loading="lazy" />
-            </picture>
+            <img src="./screenshots/commits-dark.webp" alt="Commits with daily volume, repository and author rankings, and a chronological commit list." width="1512" height="945" loading="lazy" />
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 1h5v5M15 1 9.5 6.5M6 15H1v-5M1 15l5.5-5.5" /></svg>
           </a>
           <figcaption>Commits pairs a chronological log with daily volume and repository and author rankings.</figcaption>
         </figure>
         <figure>
-          <a class="preview" href="./screenshots/board-light.webp">
+          <a class="preview" href="./screenshots/board-dark.webp">
             <span class="sr-only">View full size:</span>
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="./screenshots/board-dark.webp" />
-              <source media="(prefers-color-scheme: light)" srcset="./screenshots/board-light.webp" />
-              <img src="./screenshots/board-light.webp" alt="Board with separate lanes for Trackers, Open, Closed, Follow-up, and Change requests." width="2288" height="1430" loading="lazy" />
-            </picture>
+            <img src="./screenshots/board-dark.webp" alt="Board with separate lanes for Trackers, Open, Closed, Follow-up, and Change requests." width="2288" height="1430" loading="lazy" />
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 1h5v5M15 1 9.5 6.5M6 15H1v-5M1 15l5.5-5.5" /></svg>
           </a>
           <figcaption>Board keeps program trackers and follow-ups in view alongside open and closed work.</figcaption>
         </figure>
         <figure>
-          <a class="preview" href="./screenshots/graph-light.webp">
+          <a class="preview" href="./screenshots/graph-dark.webp">
             <span class="sr-only">View full size:</span>
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="./screenshots/graph-dark.webp" />
-              <source media="(prefers-color-scheme: light)" srcset="./screenshots/graph-light.webp" />
-              <img src="./screenshots/graph-light.webp" alt="Relationship Graph with a searchable item list, relation filters, and linked work-item cards on a canvas." width="1512" height="945" loading="lazy" />
-            </picture>
+            <img src="./screenshots/graph-dark.webp" alt="Relationship Graph with a searchable item list, relation filters, and linked work-item cards on a canvas." width="1512" height="945" loading="lazy" />
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 1h5v5M15 1 9.5 6.5M6 15H1v-5M1 15l5.5-5.5" /></svg>
           </a>
           <figcaption>Graph connects issues and change requests. Filter by relationship type or focus on one item.</figcaption>
@@ -403,12 +387,10 @@
       link.addEventListener("click", (event) => {
         if (event.ctrlKey || event.metaKey || event.shiftKey) return; // keep "open in a new tab"
         event.preventDefault();
-        // The copied picture element keeps following the light or dark theme.
-        const picture = link.querySelector("picture").cloneNode(true);
-        const image = picture.querySelector("img");
+        const image = link.querySelector("img").cloneNode();
         image.loading = "eager";
         viewer.style.setProperty("--w", image.getAttribute("width"));
-        stage.replaceChildren(picture);
+        stage.replaceChildren(image);
         caption.textContent = link.closest("figure").querySelector("figcaption").textContent;
         link.focus({ preventScroll: true }); // Safari does not focus a clicked link; close() returns focus here
         viewer.showModal();

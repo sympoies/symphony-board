@@ -34,7 +34,7 @@ declared outputs.
 | --- | --- |
 | `demo/build-demo-contract.sh` | Regenerates `site/demo-contract.json` from public-only `config/sources.demo.json` using a throwaway `data/demo.db`. Needs `GITHUB_TOKEN` and `GITLAB_TOKEN`. |
 | `demo/narrow-landing-window.mjs [contract.json] [days]` | Idempotent post-step that narrows only `item_window.window` on a frozen demo contract to a trailing N-day landing window. |
-| `demo/capture-screenshots.mjs` | Rebuilds the current static UI and captures both themes with an offline, anonymized copy of the checked-in synthetic UI sample. Writes optimized 2× WebPs to `site/screenshots/`. |
+| `demo/capture-screenshots.mjs` | Rebuilds the current static UI and captures it with an offline, anonymized copy of the checked-in synthetic UI sample. Writes optimized 2× WebPs to `site/screenshots/`. |
 
 ### Refresh the screenshot assets
 
@@ -49,16 +49,21 @@ node scripts/demo/capture-screenshots.mjs
 The script uses the same static build mode as GitHub Pages. It substitutes the
 synthetic UI sample for the published demo's real-data snapshot and blocks
 external requests. No provider credentials are needed. Inspect the generated
-light and dark images before committing them, especially if the sample changed.
+images before committing them, especially if the sample changed.
 
-- `site/screenshots/{activity,commits,graph}-{light,dark}.webp` are
-  3024 × 1890 captures (1512 × 945 at 2×). The README and Pages share the
-  Activity hero.
-- `site/screenshots/board-{light,dark}.webp` are 4576 × 2860 (2288 × 1430 at
-  2×), the narrowest 16:10 viewport that fits all five lanes. Keep every
-  capture at 16:10 so the previews on Pages line up.
+Pages has a dark background in both system themes, so it shows only dark
+captures. The README hero follows the GitHub theme and needs both.
+
+- `site/screenshots/activity-{light,dark}.webp` are 3024 × 1890 captures
+  (1512 × 945 at 2×). The README uses both, and Pages uses the dark one as its
+  hero.
+- `site/screenshots/{commits,graph}-dark.webp` are the same size, for Pages.
+- `site/screenshots/board-dark.webp` is 4576 × 2860 (2288 × 1430 at 2×), the
+  narrowest 16:10 viewport that fits all five lanes. Keep every capture at
+  16:10 so the previews on Pages line up.
 - `site/screenshots/work-activity-{light,dark}.webp` are 2800 × 1750
-  (1400 × 875 at 2×) and are the export pair for the Work page.
+  (1400 × 875 at 2×) and are the export pair for the
+  [Work page](https://sympoies.com/work/) of the project website.
 
 ## CI
 
