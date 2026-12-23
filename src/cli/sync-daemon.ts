@@ -31,6 +31,7 @@ import { configErrors, loadConfig, readSecretsOverlay, resolveSecretsPath, saveC
 import {
   runConfiguredSync,
   type SyncMode,
+  type SyncRunOptions,
   type SyncProgressReporter,
   type SourceRunResult,
   type SyncRunResult,
@@ -53,11 +54,7 @@ const MAX_BODY_BYTES = 16 * 1024;
 // deployment; give PUT /api/config more headroom than a sync-run POST.
 const MAX_CONFIG_BODY_BYTES = 256 * 1024;
 
-export interface SyncRequest {
-  mode: SyncMode;
-  dryRun: boolean;
-  sourceId: string | null;
-}
+export type SyncRequest = SyncRunOptions;
 
 // The JSON status the UI consumes for a run. `status` is "running" until the run
 // finishes, then the worst-of per-source outcome (ok | partial | error), or
@@ -187,9 +184,10 @@ export class SyncController {
   }
 
   // One scheduled tick. It never overlaps a manual run: if the slot is taken it
-  // skips this tick (it does not queue) and the next interval tries again.
+  // skips this tick (it does not queue) and the next interval tries again. An
+  // incremental tick publishes once at the end; a full sweep keeps per-leg emits.
   async runScheduled(full: boolean): Promise<"ran" | "skipped"> {
-    const outcome = this.start({ mode: full ? "full" : "incremental", dryRun: false, sourceId: null }, "scheduled");
+    const outcome = this.start({ mode: full ? "full" : "incremental", dryRun: false, sourceId: null, finalEmitOnly: !full }, "scheduled");
     if (!outcome.accepted) return "skipped";
     await outcome.done;
     return "ran";
@@ -737,7 +735,7 @@ function main(): void {
     // run without a restart. The active run keeps the config it started with.
     run: (req, onProgress) => {
       const { cfg: fresh } = loadConfig(process.env.SYMPHONY_CONFIG ?? null);
-      return runConfiguredSync(fresh, { mode: req.mode, dryRun: req.dryRun, sourceId: req.sourceId }, out, { onProgress });
+      return runConfiguredSync(fresh, req, out, { onProgress });
     },
   });
   const ctx: ControlContext = {

@@ -155,7 +155,9 @@ Disabled mutating routes return `403`.
   full `sync_run`).
 - **Per-source checkpoints:** `src/sync-runner.ts` syncs selected sources
   sequentially and emits committed data after each leg (`emitted` flips `true`
-  after the first successful checkpoint). An all-failed run, dry-run, or refused
+  after the first successful checkpoint). An incremental loop iteration skips
+  the intermediate emits and publishes once, after its last leg; full sweeps and
+  manual runs keep the per-leg emits. An all-failed run, dry-run, or refused
   writer lease emits nothing. Intermediate emit failures retry at the next leg;
   a final emit failure fails the run. See [Sync
   Checkpoints](CONTRACT.md#sync-checkpoints). The UI triggers one reload on each

@@ -251,7 +251,7 @@ function main(): void {
   const controller = new SyncController({
     run: (req, onProgress) => {
       const { cfg } = loadConfig(configPath);
-      return runConfiguredSync(cfg, { mode: req.mode, dryRun: req.dryRun, sourceId: req.sourceId }, opts.contractOut, { onProgress });
+      return runConfiguredSync(cfg, req, opts.contractOut, { onProgress });
     },
   });
 

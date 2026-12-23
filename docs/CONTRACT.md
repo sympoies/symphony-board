@@ -396,7 +396,7 @@ Omit `view` for the full range. Differences from static `emit`:
 
 ## Sync Checkpoints
 
-Optional `sync_run` (`4.10.0+`) is emitted by the sync runner after each committed source leg (the last leg uses the final emit). A failed leg does not block committed data from another source. Dry-runs, refused writer leases, and all-failed runs emit nothing. Standalone `emit` and `/api/range` omit `sync_run` (absence means current-run completeness is unknown, not complete).
+Optional `sync_run` (`4.10.0+`) is emitted by the sync runner after each committed source leg (the last leg uses the final emit). A scheduled incremental loop iteration publishes only the final emit, so it never shows `running`; full sweeps and manual runs publish every checkpoint. A failed leg does not block committed data from another source. Dry-runs, refused writer leases, and all-failed runs emit nothing. Standalone `emit` and `/api/range` omit `sync_run` (absence means current-run completeness is unknown, not complete).
 
 ```json
 {
