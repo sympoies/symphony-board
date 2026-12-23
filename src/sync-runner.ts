@@ -1,7 +1,9 @@
 // Shared source-by-source sync + contract publication. Each committed leg can
-// publish independently of its siblings. Dry-runs never emit; an all-failed run
-// does not refresh stale data. Current-run coverage accompanies every checkpoint
-// so historical source health cannot masquerade as a completed all-source sync.
+// publish independently of its siblings, except in an incremental loop
+// iteration, which publishes once at the end (finalEmitOnly). Dry-runs never
+// emit; an all-failed run does not refresh stale data. Current-run coverage
+// accompanies every checkpoint so historical source health cannot masquerade as
+// a completed all-source sync.
 
 import type { SyncRunDTO } from "@symphony-board/contract";
 import type { AppConfig, SourceConfig } from "./config.ts";
@@ -24,6 +26,10 @@ export interface SyncRunOptions {
   // configured source. An out-of-scope source is excluded entirely (not reported
   // as skipped); only an in-scope source whose token env is unset is "skipped".
   sourceId: string | null;
+  // Skip the intermediate emits and publish once, after the last leg. Every emit
+  // rebuilds the whole contract, which costs more than an incremental leg's
+  // early visibility is worth. Set by the loop's incremental iterations only.
+  finalEmitOnly?: boolean;
 }
 
 export interface SourceRunResult {
@@ -90,9 +96,10 @@ function emptyTotals(): SyncRunTotals {
 }
 
 // Core run over built sources and an open store. Emit after intermediate legs
-// and once at the end (the last leg uses that final emit). A source failure
-// does not block a sibling's committed data. Emit failures are retried at the
-// next checkpoint; a failure at the final checkpoint fails the run.
+// (unless finalEmitOnly) and once at the end (the last leg uses that final
+// emit). A source failure does not block a sibling's committed data. Emit
+// failures are retried at the next checkpoint; a failure at the final checkpoint
+// fails the run.
 export async function executeSyncRun(
   store: Store,
   prepared: PreparedSource[],
@@ -203,7 +210,7 @@ export async function executeSyncRun(
         error: rep.error,
       });
       if (rep.status !== "error") hasCommittedLeg = true;
-      if (index < prepared.length - 1) await publish(true);
+      if (!opts.finalEmitOnly && index < prepared.length - 1) await publish(true);
       onProgress?.({ sources: [...results], active_source_id: null, emitted });
     }
 

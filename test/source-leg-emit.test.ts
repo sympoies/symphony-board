@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { AppConfig } from "../src/config.ts";
 import { openSqliteStore } from "../src/db/sqlite.ts";
-import { buildContractEnvelope } from "../src/contract/emit.ts";
+import { buildContractEnvelope, emitContractToFile } from "../src/contract/emit.ts";
 import { validateContract } from "../src/contract/validate.ts";
 import { executeSyncRun, runConfiguredSync } from "../src/sync-runner.ts";
 import { SyncController } from "../src/cli/sync-daemon.ts";
@@ -188,5 +188,58 @@ test("a final emit failure retains the already-published leg and reports failure
     assert.equal(result.status, "error");
     assert.equal(result.emitted, true, "emitted records the checkpoint that actually shipped");
     assert.match(result.error ?? "", /final output failure/);
+  } finally { await db.close(); }
+});
+
+for (const lastLeg of ["ok", "error"] as const) {
+  test(`an incremental loop iteration writes the contract exactly once with N sources (last leg ${lastLeg})`, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "board-loop-emit-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, "contract.json");
+    const ids = [github, gitlab, "gitlab:gitlab.second"];
+    const cfg: AppConfig = { db_path: "unused.db", sources: ids.map(sc) };
+    const db = await openSqliteStore(":memory:");
+    t.after(() => db.close());
+    let legs = ids.map((id) => prepared(id, [currentItem("first")]));
+    let writes = 0;
+    const controller = new SyncController({
+      run: (request, onProgress) => executeSyncRun(db, legs, [], request, async (coverage) => {
+        await emitContractToFile(db, cfg, path, new Date().toISOString(), true, { syncRun: coverage });
+        writes++;
+      }, onProgress),
+    });
+
+    await controller.runScheduled(true);
+    assert.equal(writes, ids.length, "a scheduled full sweep publishes after every leg");
+
+    writes = 0;
+    legs = ids.map((id, i) => lastLeg === "error" && i === ids.length - 1
+      ? { config: sc(id), source: new BoomSource(id) }
+      : prepared(id, [currentItem("second")]));
+    await controller.runScheduled(false);
+    assert.equal(writes, 1);
+    assert.equal(controller.lastRun()?.emitted, true);
+
+    const { sync_run: coverage, ...projection } = readContract(path);
+    assert.deepEqual(coverage, {
+      mode: "incremental", source_scope: null, status: lastLeg,
+      sources: ids.map((source_id, i) => ({ source_id, status: i === ids.length - 1 ? lastLeg : "ok" })),
+    });
+    assert.deepEqual(projection, await buildContractEnvelope(db, cfg, projection.generated_at), "the one write carries every committed leg");
+  });
+}
+
+test("a manual incremental run still publishes after every leg", async () => {
+  const db = await openSqliteStore(":memory:");
+  const published: string[] = [];
+  try {
+    const controller = new SyncController({
+      run: (request, onProgress) => executeSyncRun(
+        db, [prepared(github, [currentItem("G1")]), prepared(gitlab, [currentItem("L1")])], [], request,
+        (coverage) => { published.push(coverage.status); }, onProgress,
+      ),
+    });
+    await controller.start({ mode: "incremental", dryRun: false, sourceId: null }, "manual").done;
+    assert.deepEqual(published, ["running", "ok"]);
   } finally { await db.close(); }
 });
