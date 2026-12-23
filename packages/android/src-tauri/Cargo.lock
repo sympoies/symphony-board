@@ -3322,7 +3322,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-board-android"
-version = "1.27.19"
+version = "1.27.20"
 dependencies = [
  "tauri",
  "tauri-build",
