@@ -3326,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-board-desktop-standalone"
-version = "1.27.20"
+version = "1.27.21"
 dependencies = [
  "tauri",
  "tauri-build",
