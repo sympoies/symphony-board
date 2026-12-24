@@ -144,6 +144,7 @@ test("a full sweep that stops at its record cap with more pages left is partial"
   const result = await source().fetch({ full: true, since: null });
   assert.equal(result.complete, false, "unseen older pull requests must not be tombstoned");
   assert.match(result.error ?? "", /change_request/);
+  assert.equal(result.watermark, "2026-01-01T00:00:00Z", "only items older than every one read are missing, so the watermark still advances");
 });
 
 test("non-JSON and gateway retries share one three-attempt budget", async () => {

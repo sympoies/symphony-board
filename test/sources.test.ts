@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GitHubSource } from "../src/sources/github.ts";
 import { GitLabSource } from "../src/sources/gitlab.ts";
+import { openSqliteStore } from "../src/db/sqlite.ts";
+import { syncSource } from "../src/sync-engine.ts";
 import { GqlResponseError, type GqlClient } from "../src/sources/graphql.ts";
 import type { RestClient } from "../src/sources/rest.ts";
 import type { SourceDescriptor, RawRecord } from "../src/sources/types.ts";
@@ -587,6 +589,7 @@ test("a GitHub commit-list 409 other than an empty repository still fails the sw
   const res = await src.fetch({ since: null, full: true });
   assert.equal(res.complete, false);
   assert.match(res.error ?? "", /o\/r activity: REST HTTP 409: Conflict/);
+  assert.equal(res.watermark, null, "the watermark is held so the next incremental reads the missed activity");
 });
 
 test("a pre-expansion GitHub commit payload (defaultBranch, no branches) replays unchanged", () => {
@@ -1706,6 +1709,59 @@ test("a partial run (some projects omitted for missing tokens) does not advance 
     "a non-partial run advances the watermark to the max updatedAt seen",
   );
 });
+
+for (const { sweep, kind } of [
+  { sweep: "full", kind: "issue" },
+  { sweep: "full", kind: "change_request" },
+  { sweep: "incremental", kind: "issue" },
+] as const) {
+  test(`a project whose ${kind} fetch fails in a GitHub ${sweep} sweep is caught up by the next incremental`, async () => {
+    const itemNode = (id: string, project: string, number: number, updatedAt: string) => ({
+      ...(kind === "issue" ? issueNode(id, updatedAt) : prNode(id, "OPEN", "MERGEABLE")),
+      number, updatedAt, repository: { nameWithOwner: project },
+    });
+    const nodes: Record<string, ReturnType<typeof itemNode>[]> = {
+      "o/ok": [itemNode("OK_old", "o/ok", 1, "2026-06-01T00:00:00Z")],
+      "o/flaky": [itemNode("FLAKY_old", "o/flaky", 2, "2026-06-01T00:00:00Z")],
+    };
+    let failing = false;
+    const twoProjects: GqlClient = (async (query: string, vars?: Record<string, unknown>) => {
+      const project = `${vars?.owner}/${vars?.name}`;
+      const all = nodes[project]!;
+      if (/\bpullRequest\s*\(/.test(query)) {
+        return { repository: { pullRequest: all.find((node) => node.number === vars?.number) } };
+      }
+      const queried = query.includes("pullRequests(") ? "change_request" : "issue";
+      if (failing && project === "o/flaky" && queried === kind) throw new Error("API rate limit exceeded");
+      const conn = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: queried === kind ? all : [] };
+      return { repository: queried === "issue" ? { issues: conn } : { pullRequests: conn } };
+    }) as GqlClient;
+
+    const db = await openSqliteStore(":memory:");
+    const src = new GitHubSource(DESC, twoProjects, ["o/ok", "o/flaky"]);
+    const run = async (full: boolean) =>
+      syncSource(db, src, full ? null : await db.getWatermark(DESC.sourceId), { full, dryRun: false });
+
+    assert.equal((await run(true)).status, "ok");
+    assert.equal(await db.getWatermark(DESC.sourceId), "2026-06-01T00:00:00Z");
+
+    // Both projects change before the partial sweep; the covered one is newer.
+    nodes["o/ok"]!.unshift(itemNode("OK_new", "o/ok", 3, "2026-06-10T00:00:00Z"));
+    nodes["o/flaky"]!.unshift(itemNode("FLAKY_new", "o/flaky", 4, "2026-06-08T00:00:00Z"));
+    failing = true;
+    assert.equal((await run(sweep === "full")).status, "partial");
+
+    failing = false;
+    assert.equal((await run(false)).status, "ok");
+    assert.deepEqual(
+      (await db.listLiveItems()).map((row) => row.external_id).sort(),
+      ["FLAKY_new", "FLAKY_old", "OK_new", "OK_old"],
+      "the incremental reads the failed project's change from before the partial sweep",
+    );
+    assert.equal(await db.getWatermark(DESC.sourceId), "2026-06-10T00:00:00Z", "a complete sweep advances the watermark");
+    await db.close();
+  });
+}
 
 test("GitHub CI refresh fetches configured PR candidates without advancing the watermark", async () => {
   const calls: Array<{ query: string; vars: Record<string, unknown> }> = [];
