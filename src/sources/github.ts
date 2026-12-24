@@ -325,8 +325,7 @@ export class GitHubSource implements Source {
     let latest: string | null = null;
     let complete = this.partialReason === null;
     let firstError: string | null = this.partialReason;
-    let incrementalPrIncomplete = false;
-    let trackerRefsIncomplete = false;
+    let holdWatermark = this.partialReason !== null;
     if (this.partialReason) {
       log.warn(`[${this.descriptor.sourceId}] ${this.partialReason}; marking sweep partial so unseen projects are not tombstoned`);
     }
@@ -338,13 +337,14 @@ export class GitHubSource implements Source {
       for (const kind of ["issue", "change_request"] as const) {
         const before = records.length;
         let failed = false;
+        let cappedWithoutSince = false;
         try {
           if (kind === "change_request" && since) {
             const incremental = await this.fetchIncrementalPullRequests(gql, owner, name, project, since, now);
             records.push(...incremental.records);
             if (incremental.watermark && (!latest || incremental.watermark > latest)) latest = incremental.watermark;
             if (!incremental.complete) {
-              incrementalPrIncomplete = true;
+              holdWatermark = true;
               complete = false;
               firstError ??= incremental.error;
             }
@@ -383,7 +383,7 @@ export class GitHubSource implements Source {
               // PR-only), so resolving here covers every tracker payload stored.
               const refsError = kind === "issue" ? await this.resolveTrackerRefs(gql, project, node) : null;
               if (refsError) {
-                trackerRefsIncomplete = true;
+                holdWatermark = true;
                 complete = false;
                 firstError ??= refsError;
               }
@@ -402,13 +402,14 @@ export class GitHubSource implements Source {
             // Stopping at the cap with pages left must leave the sweep partial,
             // so the unseen older items are not tombstoned.
             if (fetched >= MAX_ITEMS || conn.nodes.length === 0) {
+              cappedWithoutSince = fetched >= MAX_ITEMS && !since;
               throw new Error(`stopped after ${fetched} records with more pages left (cap ${MAX_ITEMS})`);
             }
             cursor = conn.pageInfo.endCursor;
           }
         } catch (err) {
           failed = true;
-          if (kind === "change_request" && since) incrementalPrIncomplete = true;
+          if (!cappedWithoutSince) holdWatermark = true;
           log.warn(`[${this.descriptor.sourceId}] project ${project}: ${kind} fetch failed: ${(err as Error).message}`);
           complete = false;
           firstError ??= `${project} ${kind}: ${(err as Error).message}`;
@@ -429,23 +430,21 @@ export class GitHubSource implements Source {
         log.info(`[${this.descriptor.sourceId}] project ${project}: activity fetched ${activity.records.length} records`);
       } catch (err) {
         log.warn(`[${this.descriptor.sourceId}] project ${project}: activity fetch failed: ${(err as Error).message}`);
+        holdWatermark = true;
         complete = false;
         firstError ??= `${project} activity: ${(err as Error).message}`;
       }
     }
-    // When configured projects were omitted for a missing token (partialReason),
-    // this sweep only saw a subset of the source. The watermark is strictly
-    // per-source, so advancing it to the max updatedAt of the covered repos
-    // would make the next incremental start past the omitted repo's older,
-    // still-unread events — silently skipping them once its token is added.
-    // Return null so updateSyncState's COALESCE/GREATEST keeps the prior
-    // watermark and the next incremental re-reads from where it was. Other
-    // partial runs normally advance when no configured project was omitted.
-    // Incremental PR discovery is the exception: a failed older candidate can
-    // sit behind a successful newer one, so advancing would skip its retry. A
-    // tracker whose refs could not be resolved is the same case: its record was
-    // stored without them, and only re-reading it retries the lookup.
-    const watermark = this.partialReason || incrementalPrIncomplete || trackerRefsIncomplete ? null : latest;
+    // The watermark is strictly per-source, so advancing it to the max updatedAt
+    // of what was read would make the next incremental start past anything older
+    // that was not: a project omitted for a missing token (partialReason), a
+    // project whose issue, PR or activity fetch failed, or a tracker stored
+    // without its refs. Return null so updateSyncState's COALESCE/GREATEST keeps
+    // the prior watermark and the next incremental re-reads from where it was.
+    // The one partial sweep that still advances stopped at the record cap with
+    // no `since`: rows come newest first, so only older items are missing, and
+    // holding would leave a fresh store with no watermark on every sweep.
+    const watermark = holdWatermark ? null : latest;
     return { records, watermark, complete, error: firstError };
   }
 

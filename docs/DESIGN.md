@@ -167,8 +167,13 @@ errors cause incomplete runs).
   partial so unknown notes cannot retire edges.
 - GitHub PR discovery splits by mode: full sweeps read the rich paginated PR
   connection; incremental sweeps page identity, number, and `updatedAt` down to
-  the stored watermark, then resolve rich payloads only for fresh PRs. A failed
-  rich resolve keeps the watermark unchanged so the next incremental retries it.
+  the stored watermark, then resolve rich payloads only for fresh PRs.
+- The GitHub watermark is per source. A failed issue, PR, or activity fetch in
+  any project keeps it unchanged, in full and incremental sweeps, so the next
+  incremental reads what that project missed. A project that always fails
+  therefore holds it back for the whole source. A sweep without a stored
+  watermark or a full sweep that only stops at the record cap still advances it:
+  the unread items are older than every item read.
 
 ## Provider Mapping
 
