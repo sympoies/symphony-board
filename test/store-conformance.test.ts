@@ -618,20 +618,28 @@ for (const driver of DRIVERS) {
     await store.close();
   });
 
-  t("hasFinishedFullRun ignores incremental, failed, and unfinished runs", async () => {
-    const store = await fresh();
-    const finish = async (mode: "full" | "incremental", status: "ok" | "partial" | "error") => {
+  t("hasFinishedFullRun ignores incremental, failed, unfinished, and empty partial runs", async () => {
+    const finish = async (store: Store, mode: "full" | "incremental", status: "ok" | "partial" | "error", items = 0, activities = 0) => {
       const runId = await store.startRun(SOURCE, mode, "2026-06-01T00:00:00Z");
-      await store.finishRun(runId, status, "2026-06-01T00:00:30Z", 0, 0, 0, null, null, null, null);
+      await store.finishRun(runId, status, "2026-06-01T00:00:30Z", items, 0, activities, null, null, null, null);
     };
+    let store = await fresh();
     assert.equal(await store.hasFinishedFullRun(), false, "an empty store has none");
-    await finish("incremental", "ok");
-    await finish("full", "error");
+    await finish(store, "incremental", "ok", 1, 1);
+    await finish(store, "full", "error");
     await store.startRun(SOURCE, "full", "2026-06-01T00:01:00Z");
     assert.equal(await store.hasFinishedFullRun(), false);
-    await finish("full", "partial");
-    assert.equal(await store.hasFinishedFullRun(), true);
+    // Sources report a sweep whose every project fetch failed as partial.
+    await finish(store, "full", "partial");
+    assert.equal(await store.hasFinishedFullRun(), false, "a partial sweep that read nothing does not count");
     await store.close();
+
+    for (const [status, items, activities] of [["ok", 0, 0], ["partial", 1, 0], ["partial", 0, 1]] as const) {
+      store = await fresh();
+      await finish(store, "full", status, items, activities);
+      assert.equal(await store.hasFinishedFullRun(), true, `${status} items=${items} activities=${activities}`);
+      await store.close();
+    }
   });
 
   t("overview reports live/tombstoned counts, breakdowns, and bounded run history", async () => {

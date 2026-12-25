@@ -151,10 +151,10 @@ Disabled mutating routes return `403`.
   elapsed run time from the interval and skips missed deadlines without burst
   catch-up. Docker `sync-daemon.ts` runs a full sweep on iteration 0 and every
   `FULL_EVERY` iterations; with `SKIP_INITIAL_FULL=1`, iteration 0 is
-  incremental when the store holds a finished full `sync_run` (`ok` or
-  `partial`, from any source). Standalone `app-server.ts` uses
-  `shouldRunStandaloneFullSync` (wall-clock elapsed time since the last finished
-  full `sync_run`).
+  incremental when the store holds a finished full `sync_run` from any source
+  (`ok`, or `partial` with at least one item or activity). Standalone
+  `app-server.ts` uses `shouldRunStandaloneFullSync` (wall-clock elapsed time
+  since the last finished full `sync_run`).
 - **Per-source checkpoints:** `src/sync-runner.ts` syncs selected sources
   sequentially and emits committed data after each leg (`emitted` flips `true`
   after the first successful checkpoint). An incremental loop iteration skips
