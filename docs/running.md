@@ -177,6 +177,14 @@ Postgres data and contract volumes.
 Set `FULL_EVERY=1` in Docker to run a full sweep every loop. Only full, complete
 sweeps soft-delete unseen items or intra-source edges.
 
+The Docker daemon also runs a full sweep on every start. Set
+`SKIP_INITIAL_FULL=1` to start with an incremental run when the store already
+holds a finished full sweep; an empty store still gets a full first sweep.
+`FULL_EVERY` counts from each start, so a daemon that restarts more often than
+that never reaches its own full sweep. To run full sweeps only from an external
+scheduler, also set `FULL_EVERY` very high and request them with
+`POST /api/sync-runs` (`{"mode": "full"}`).
+
 For thin local automation that needs the full open-work queue, query
 `GET /api/actionable` (the contract's `items[]` payload is windowed).
 

@@ -34,9 +34,12 @@
 # full + complete sweep may soft-delete unseen items/edges — so incremental
 # alone would never tombstone. With the defaults (INTERVAL 120, FULL_EVERY 30)
 # that is a full sweep about hourly, incremental every 2 minutes in between.
+# SKIP_INITIAL_FULL=1 makes the first iteration incremental when the store
+# already holds a finished full sweep, so a restart does not start one.
 #
 # Env: SYNC_MODE (once|loop|api|live|live-telegram), INTERVAL (seconds, default 120), FULL_EVERY (loop:
-# run a full sweep every Nth iteration, default 30; 1 = always full), SYMPHONY_CONFIG
+# run a full sweep every Nth iteration, default 30; 1 = always full), SKIP_INITIAL_FULL
+# (loop: no full sweep on start once the store holds one; default off), SYMPHONY_CONFIG
 # (default config/sources.json), CONTRACT_OUT (default data/contract.json), PORT
 # (api mode, default 8081). Loop mode also reads SYNC_CONTROL_ENABLED (enable
 # UI-triggered manual sync; default off), SYNC_CONTROL_PORT (default 8080), and
@@ -68,8 +71,8 @@ case "$MODE" in
     ;;
   loop)
     # The Node daemon owns the cadence, the single run lock, and the control
-    # surface; it reads INTERVAL / FULL_EVERY / CONTRACT_OUT / SYMPHONY_CONFIG and
-    # the SYNC_CONTROL_* knobs from the environment.
+    # surface; it reads INTERVAL / FULL_EVERY / SKIP_INITIAL_FULL / CONTRACT_OUT /
+    # SYMPHONY_CONFIG and the SYNC_CONTROL_* knobs from the environment.
     # shellcheck disable=SC2086
     exec $NODE src/cli/sync-daemon.ts
     ;;

@@ -287,6 +287,10 @@ export interface Store {
   // -- read paths --
   // Prior incremental watermark for a source (max updated_at seen), or null.
   getWatermark(sourceId: string): Promise<string | null>;
+  // Whether any source has a finished full sweep, however far back in the run
+  // history. A partial sweep counts only when it read an item or activity:
+  // sources report a sweep whose every project fetch failed as partial too.
+  hasFinishedFullRun(): Promise<boolean>;
   // Live items ordered by most-recent resolution: COALESCE(closed_at,
   // merged_at, updated_at, created_at) DESC. merged_at MUST participate —
   // GitLab carries merged_at (not closed_at) for a merged MR.
