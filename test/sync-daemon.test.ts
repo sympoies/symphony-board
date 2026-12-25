@@ -10,6 +10,7 @@ import {
   createControlServer,
   parseSyncRequest,
   runLoop,
+  shouldRunFullAfterStart,
   sourceOptions,
   SYNC_CONTROL_HEADER,
   type ConfigControl,
@@ -18,6 +19,7 @@ import {
   type SyncRequest,
 } from "../src/cli/sync-daemon.ts";
 import type { SourceRunResult, SyncProgressReporter, SyncRunResult } from "../src/sync-runner.ts";
+import { openSqliteStore } from "../src/db/sqlite.ts";
 import { log } from "../src/log.ts";
 import { commitFilesConfigError, type CommitFilesErrorCode } from "../src/server/commit-files.ts";
 
@@ -181,6 +183,60 @@ test("runLoop keeps start-to-start cadence fixed by subtracting run duration", a
 
 test("runLoop skips missed deadlines without overlapping catch-up runs", async () => {
   assert.deepEqual(await scheduledLoopDelay(1_250), [750]);
+});
+
+// Modes of the first `iterations` scheduled runs with SKIP_INITIAL_FULL on,
+// against a real store holding `history` (oldest first).
+async function modesAfterStart(history: Array<"full" | "incremental">, fullEvery: number, iterations: number): Promise<string[]> {
+  const dir = mkdtempSync(join(tmpdir(), "sync-daemon-start-"));
+  try {
+    const dbPath = join(dir, "board.db");
+    const configPath = join(dir, "sources.json");
+    writeFileSync(configPath, JSON.stringify({
+      db_path: dbPath,
+      sources: [{ source_id: "fake:a", kind: "github", host: "test", token_env: "T", graphql_url: "http://x", projects: ["a/b"] }],
+    }));
+    if (history.length > 0) {
+      const store = await openSqliteStore(dbPath);
+      await store.ensureSource({ sourceId: "fake:a", kind: "github", host: "test", displayName: "A" }, "2026-06-01T00:00:00Z");
+      await store.transaction(async (tx) => {
+        for (const mode of history) {
+          const runId = await tx.startRun("fake:a", mode, "2026-06-01T00:00:00Z");
+          await tx.finishRun(runId, "ok", "2026-06-01T00:00:30Z", 0, 0, 0, null, null, null, null);
+        }
+      });
+      await store.close();
+    }
+    const modes: string[] = [];
+    const aborter = new AbortController();
+    const controller = new SyncController({
+      run: async (req) => {
+        modes.push(req.mode);
+        return okResult();
+      },
+    });
+    await runLoop(controller, {
+      intervalMs: 1_000,
+      fullEvery,
+      signal: aborter.signal,
+      shouldRunFull: (iteration, schedule) => shouldRunFullAfterStart(configPath, iteration, schedule),
+      wait: async () => {
+        if (modes.length >= iterations) aborter.abort();
+      },
+    });
+    return modes;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("SKIP_INITIAL_FULL starts incremental when the store holds a finished full sweep, however old", async () => {
+  const history = ["full" as const, ...Array.from({ length: 300 }, () => "incremental" as const)];
+  assert.deepEqual(await modesAfterStart(history, 2, 3), ["incremental", "incremental", "full"]);
+});
+
+test("SKIP_INITIAL_FULL still starts an empty store with a full sweep", async () => {
+  assert.deepEqual(await modesAfterStart([], 30, 2), ["full", "incremental"]);
 });
 
 // --- request parsing ---

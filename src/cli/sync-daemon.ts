@@ -2,9 +2,10 @@
 // Writer-owned control daemon for SYNC_MODE=loop. It owns three things the shell
 // loop could not safely own together:
 //
-//   1. the background cadence — a full sweep on the first iteration and every
-//      FULL_EVERY-th iteration, incremental in between (a full+complete sweep is
-//      what tombstones disappeared items/edges; see docs/DESIGN.md);
+//   1. the background cadence — a full sweep on the first iteration (unless
+//      SKIP_INITIAL_FULL applies) and every FULL_EVERY-th iteration, incremental
+//      in between (a full+complete sweep is what tombstones disappeared
+//      items/edges; see docs/DESIGN.md);
 //   2. a single run lock, so a manual run and a scheduled run can never overlap
 //      and the configured store never has two sync writers;
 //   3. a small HTTP control surface for starting and observing manual sync runs.
@@ -15,10 +16,11 @@
 // header, so a blind cross-site POST cannot trigger a sync.
 //
 // Env: INTERVAL (seconds, default 120), FULL_EVERY (full sweep every Nth
-// iteration, default 30; 1 = always full), SYMPHONY_CONFIG (default
-// config/sources.json), CONTRACT_OUT (default data/contract.json),
-// SYNC_CONTROL_ENABLED (enable manual runs; default off), SYNC_CONTROL_PORT
-// (default 8080), SYNC_CONTROL_HOST (default 0.0.0.0),
+// iteration, default 30; 1 = always full), SKIP_INITIAL_FULL (start with an
+// incremental run when the store already holds a finished full sweep; default
+// off), SYMPHONY_CONFIG (default config/sources.json), CONTRACT_OUT (default
+// data/contract.json), SYNC_CONTROL_ENABLED (enable manual runs; default off),
+// SYNC_CONTROL_PORT (default 8080), SYNC_CONTROL_HOST (default 0.0.0.0),
 // CONFIG_CONTROL_ENABLED (enable config edits over HTTP; default off here —
 // the Docker stack mounts config read-only and stays file-managed),
 // LOG_CONTROL_ENABLED (serve this process's recent-log tail on GET /api/logs
@@ -37,6 +39,7 @@ import {
   type SyncRunResult,
   type SyncRunTotals,
 } from "../sync-runner.ts";
+import { openConfiguredStore } from "../db/factory.ts";
 import { log, recentLogs, latestLogSeq, LOG_BUFFER_CAPACITY } from "../log.ts";
 import { probeTokenRateLimits, tokenRateLimitsConfigError } from "../server/token-rate-limits.ts";
 import { validateProviderToken, type TokenValidationRequest, type TokenValidator } from "../server/token-validation.ts";
@@ -679,10 +682,35 @@ export function cadenceDelayMs(intervalMs: number, elapsedMs: number): number {
   return remainder === 0 ? 0 : interval - remainder;
 }
 
-// The background cadence. Iteration 0 (and every FULL_EVERY-th) is a full
-// sweep, the rest incremental. Starts follow fixed interval boundaries measured
-// from the prior iteration's start; work duration does not get added to the
-// interval. A manual run in progress makes a scheduled tick skip rather than wait.
+// The SKIP_INITIAL_FULL cadence: iteration 0 is full only when the store holds
+// no finished full sweep; later iterations keep the FULL_EVERY rule. The store
+// is opened as the writer, like the run that follows: a read-only open rejects a
+// store that still needs a migration and misses rows left in the SQLite WAL by a
+// crash, so an upgrade or crash restart would start the sweep this setting avoids.
+export async function shouldRunFullAfterStart(
+  configPath: string | null,
+  iteration: number,
+  schedule: Pick<SyncSchedule, "fullEvery">,
+): Promise<boolean> {
+  if (iteration > 0) return iteration % Math.max(1, Math.trunc(schedule.fullEvery)) === 0;
+  try {
+    const store = await openConfiguredStore(loadConfig(configPath).cfg);
+    try {
+      return !(await store.hasFinishedFullRun());
+    } finally {
+      await store.close();
+    }
+  } catch (err) {
+    log.warn(`[loop] cannot read the sync history: ${(err as Error).message}; starting with a full sweep`);
+    return true;
+  }
+}
+
+// The background cadence. Without `shouldRunFull`, iteration 0 (and every
+// FULL_EVERY-th) is a full sweep, the rest incremental. Starts follow fixed
+// interval boundaries measured from the prior iteration's start; work duration
+// does not get added to the interval. A manual run in progress makes a scheduled
+// tick skip rather than wait.
 export async function runLoop(controller: SyncController, opts: LoopOptions): Promise<void> {
   let scheduleKey = "";
   let i = 0;
@@ -765,7 +793,14 @@ function main(): void {
   process.on("SIGINT", () => shutdown("SIGINT"));
 
   const stopHeartbeat = startSyncHeartbeat(heartbeatPath(out), { progressAt: lastProviderResponseAt });
-  void runLoop(controller, { intervalMs: intervalSeconds * 1000, fullEvery, signal: aborter.signal }).then(() => {
+  void runLoop(controller, {
+    intervalMs: intervalSeconds * 1000,
+    fullEvery,
+    signal: aborter.signal,
+    shouldRunFull: envFlag("SKIP_INITIAL_FULL")
+      ? (iteration, schedule) => shouldRunFullAfterStart(process.env.SYMPHONY_CONFIG ?? null, iteration, schedule)
+      : undefined,
+  }).then(() => {
     stopHeartbeat();
     server.close();
     process.exit(0);

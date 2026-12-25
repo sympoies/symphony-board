@@ -618,6 +618,22 @@ for (const driver of DRIVERS) {
     await store.close();
   });
 
+  t("hasFinishedFullRun ignores incremental, failed, and unfinished runs", async () => {
+    const store = await fresh();
+    const finish = async (mode: "full" | "incremental", status: "ok" | "partial" | "error") => {
+      const runId = await store.startRun(SOURCE, mode, "2026-06-01T00:00:00Z");
+      await store.finishRun(runId, status, "2026-06-01T00:00:30Z", 0, 0, 0, null, null, null, null);
+    };
+    assert.equal(await store.hasFinishedFullRun(), false, "an empty store has none");
+    await finish("incremental", "ok");
+    await finish("full", "error");
+    await store.startRun(SOURCE, "full", "2026-06-01T00:01:00Z");
+    assert.equal(await store.hasFinishedFullRun(), false);
+    await finish("full", "partial");
+    assert.equal(await store.hasFinishedFullRun(), true);
+    await store.close();
+  });
+
   t("overview reports live/tombstoned counts, breakdowns, and bounded run history", async () => {
     const store = await fresh();
     await store.upsertItem(fixtureItem(), "github/1", "2026-06-01T00:00:00Z");

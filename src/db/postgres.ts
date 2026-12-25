@@ -455,6 +455,13 @@ export class PgStore implements Store {
       WHERE run_id = ${runId}`;
   }
 
+  async hasFinishedFullRun(): Promise<boolean> {
+    const rows = await this.#q`
+      SELECT 1 FROM sync_run
+      WHERE mode = 'full' AND status IN ('ok', 'partial') AND finished_at IS NOT NULL LIMIT 1`;
+    return rows.length > 0;
+  }
+
   async updateSyncState(
     sourceId: string,
     watermark: string | null,

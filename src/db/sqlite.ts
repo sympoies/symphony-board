@@ -470,6 +470,14 @@ export class SqliteStore implements Store {
       .run(status, finishedAt, itemsSeen, edgesSeen, activitiesSeen, nz(graphqlRequests), nz(graphqlCost), nz(graphqlCostUnknown), nz(error), runId);
   }
 
+  async hasFinishedFullRun(): Promise<boolean> {
+    return (
+      this.#db
+        .prepare(`SELECT 1 FROM sync_run WHERE mode='full' AND status IN ('ok','partial') AND finished_at IS NOT NULL LIMIT 1`)
+        .get() !== undefined
+    );
+  }
+
   async updateSyncState(
     sourceId: string,
     watermark: string | null,

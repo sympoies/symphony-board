@@ -8,7 +8,7 @@ Operational companion to [DESIGN.md](DESIGN.md) (architecture),
 
 | Service / Process | Role | Store access | Default port / bind | Config & cadence reload |
 | --- | --- | --- | --- | --- |
-| `board` (`src/cli/sync-daemon.ts`) | Loop daemon, sole writer, sync/config/log/probe control routes | Sole writer (canonical DB) + writes `contract.json` | `:8080` internal (`SYNC_CONTROL_PORT`, not host-published) | Ignores `config.sync` (env `INTERVAL` / `FULL_EVERY` only). Re-reads config per run & on control/probe routes; keeps startup `ctx.sources` (see below). |
+| `board` (`src/cli/sync-daemon.ts`) | Loop daemon, sole writer, sync/config/log/probe control routes | Sole writer (canonical DB) + writes `contract.json` | `:8080` internal (`SYNC_CONTROL_PORT`, not host-published) | Ignores `config.sync` (env `INTERVAL` / `FULL_EVERY` / `SKIP_INITIAL_FULL` only). Re-reads config per run & on control/probe routes; keeps startup `ctx.sources` (see below). |
 | `api` (`src/cli/range-api.ts`) | Read-only range, stats, capabilities, graph, discovery | Read-only canonical DB + read-only `contract.json` | `:8081` internal (`PORT`, not host-published) | Re-reads config fresh per request. |
 | `web` (`docker/ui-nginx.conf`) | Static SPA, `/contract.json(.gz)`, reverse proxy | Read-only `contract.json` (no DB) | `127.0.0.1:8080` (SQLite) / `127.0.0.1:18080` (PG) -> `:8080` | Dynamic Docker DNS (`127.0.0.11`, `valid=10s`); no reload needed on upstream recreate. |
 | `live` (`src/cli/live-receiver.ts`) | Webhook receiver + SSE/snapshot (two listeners) | Sole writer (`live.db`); no canonical DB, config, or tokens | Reads `:8090` internal; webhook `127.0.0.1:18090` (SQLite) / `18091` (PG) -> `:8091` | Env vars only (`LIVE_BIND_HOST=127.0.0.1` default outside Compose). |
@@ -21,8 +21,8 @@ Operational companion to [DESIGN.md](DESIGN.md) (architecture),
   `127.0.0.1:15432`, named volumes, `db_url_env: "SYMPHONY_DB_URL"`,
   `INTERVAL=${SYNC_INTERVAL:-300}`). Both set `FULL_EVERY=30`.
 - **Docker config reload caveat:** `sync-daemon.ts` ignores `config.sync` and
-  reads only `INTERVAL` / `FULL_EVERY`. It re-reads config fresh per sync run
-  and on `/api/config`, `/api/secrets`, `/api/secrets/validate`,
+  reads only `INTERVAL` / `FULL_EVERY` / `SKIP_INITIAL_FULL`. It re-reads
+  config fresh per sync run and on `/api/config`, `/api/secrets`, `/api/secrets/validate`,
   `/api/token-rate-limits`, and `/api/commit-files`, **but** keeps the startup
   `ctx.sources` list for `GET /api/sync-control` and `POST /api/sync-runs`
   `source_id` validation until `board` restarts. `app-server.ts` recomputes
@@ -150,7 +150,9 @@ Disabled mutating routes return `403`.
 - **Loop cadence:** `runLoop` runs at a fixed rate: `cadenceDelayMs` deducts
   elapsed run time from the interval and skips missed deadlines without burst
   catch-up. Docker `sync-daemon.ts` runs a full sweep on iteration 0 and every
-  `FULL_EVERY` iterations; standalone `app-server.ts` uses
+  `FULL_EVERY` iterations; with `SKIP_INITIAL_FULL=1`, iteration 0 is
+  incremental when the store holds a finished full `sync_run` (`ok` or
+  `partial`, from any source). Standalone `app-server.ts` uses
   `shouldRunStandaloneFullSync` (wall-clock elapsed time since the last finished
   full `sync_run`).
 - **Per-source checkpoints:** `src/sync-runner.ts` syncs selected sources
