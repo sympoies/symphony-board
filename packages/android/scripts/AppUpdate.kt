@@ -26,7 +26,7 @@ private val PLAIN_NAME = Regex("[A-Za-z0-9.-]+")
 /** [code] is one of the fixed codes the UI words (packages/ui/src/app-update.ts). */
 internal class UpdateRejected(val code: String) : IOException()
 
-/** The checks that decide whether a download may reach the installer. Free of Android types, so they run on the JVM. */
+/** The checks that decide whether a download may reach the installer. They use no Android API beyond constants, so they run on the JVM. */
 internal object ApkIntegrity {
     fun downloadUrl(version: String, asset: String): String {
         if (!PLAIN_NAME.matches(version) || !PLAIN_NAME.matches(asset)) throw UpdateRejected("download")
@@ -49,6 +49,10 @@ internal object ApkIntegrity {
         val actual = digest.digest().joinToString("") { "%02x".format(it) }
         if (actual != sha256) throw UpdateRejected("sha256")
     }
+
+    @Suppress("DEPRECATION")
+    fun signerFlags(sdk: Int): Int =
+        if (sdk >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
 
     fun requireTrustedUpgrade(
         installedCode: Long,
@@ -152,7 +156,7 @@ class AppUpdate(private val activity: MainActivity) {
         val manager = activity.packageManager
         // Android 9 (API 28) introduced SigningInfo and the long version code.
         val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-        val flags = if (modern) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val flags = ApkIntegrity.signerFlags(Build.VERSION.SDK_INT)
         val candidate = manager.getPackageArchiveInfo(apk.path, flags)
         val installed = manager.getPackageInfo(activity.packageName, flags)
         if (candidate == null || candidate.packageName != installed.packageName || candidate.versionName != version) {
