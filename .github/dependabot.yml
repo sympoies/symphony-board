@@ -48,12 +48,11 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # Stay on even-numbered Node majors. Odd majors through 25 never became
-      # LTS, and the 25 image dropped corepack, which the Dockerfiles need
-      # (#924). Ranges cannot express "odd", so list the majors. From 27 on,
-      # upstream promotes every major to LTS: remove an entry to adopt that line.
+      # Skip Node 25: it never became LTS, and its image dropped corepack, which
+      # the Dockerfiles need (#924). No later major needs an entry: from Node 27
+      # on, upstream promotes every major to LTS.
       - dependency-name: "node"
-        versions: ["~> 25.0", "~> 27.0", "~> 29.0"]
+        versions: ["~> 25.0"]
 
   # --- Rust crates behind the three Tauri apps (each Cargo.lock is committed) ---
   - package-ecosystem: cargo
