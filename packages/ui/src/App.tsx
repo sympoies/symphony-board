@@ -3,7 +3,7 @@ import { detailRouteController } from "./detail-route.ts";
 import { inPageHref } from "./nav.ts";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ContractEnvelope, ActivityDailyDTO, ItemDTO, RangeViewDTO } from "@symphony-board/contract";
-import { fetchContractWithMetadata, fetchRangeContractWithMetadata, fetchActivityDaily, fetchGraphNeighborhood, parseContractWithMetadata, majorOf, resolveEndpoint, endpointRequiresServerUrl, SUPPORTED_MAJOR, INIT_LOAD_PATIENT_ATTEMPTS, initLoadRetryDelayMs, contractLoadingViewVisible, classifyContractLoadError, formatContractLoadError, type ContractLoadMetadata } from "./contract.ts";
+import { fetchContractWithMetadata, fetchRangeContractWithMetadata, fetchActivityDaily, fetchGraphNeighborhood, parseContractWithMetadata, majorOf, resolveEndpoint, endpointRequiresServerUrl, SUPPORTED_MAJOR, INIT_LOAD_PATIENT_ATTEMPTS, initLoadRetryDelayMs, contractLoadingViewVisible, classifyContractLoadError, formatContractLoadError, type ContractLoadMetadata, type LoadedContract } from "./contract.ts";
 import { dismissBootSplash, setBootSplashStatus, bootSplashReady, BOOT_SPLASH_MAX_MS } from "./boot-splash.ts";
 import { applyWideViewport } from "./runtime.ts";
 import { useOnlineStatus } from "./online-status.ts";
@@ -553,6 +553,10 @@ export function App() {
   // so leaving Commits costs one reload and returning does not downgrade. The
   // static contract.json fast-path has no views, so it never asks for one.
   const fullRangeLatchRef = useRef(false);
+  // The newest complete range request of the load effect (#977). Opening Commits
+  // asks for the slim view as well, but the complete answer is still used: it can
+  // take tens of seconds on a phone, so it must not be thrown away and asked again.
+  const completeLoadRef = useRef<{ key: string; loaded: Promise<LoadedContract> } | null>(null);
   if (pageNeedsFullRange(page)) fullRangeLatchRef.current = true;
   const rangeView: RangeViewDTO | undefined = rangeViewFor(
     page,
@@ -588,6 +592,8 @@ export function App() {
     // Manual refresh / post-sync reload is the explicit escape hatch that lets a
     // network load replace an uploaded file contract.
     fileEnvAuthoritativeRef.current = false;
+    // This load is newer than a complete request that is still running.
+    completeLoadRef.current = null;
     // board-scope OFF: no contract to reload (Live-only) — a manual refresh /
     // post-sync reload is a no-op for the (absent) board, never an error.
     if (contractDisabled) {
@@ -928,6 +934,7 @@ export function App() {
     // the "Loading contract…" gate (which never resolves with no fetch in flight).
     if (contractDisabled) {
       fileEnvAuthoritativeRef.current = false;
+      completeLoadRef.current = null;
       initAttemptRef.current = 0;
       setEnv(null);
       setEnvAuthority(null);
@@ -972,9 +979,25 @@ export function App() {
     // dynamic /api/range projection. tz is unknown before the first env, so
     // primaryRange seeds in UTC; the loaded env then drives the displayed range.
     const range = primaryRange!;
-    const primaryLoad = usesStaticContractFastPath(range, staticDeployment, env ? generatedNowMs : Date.now(), tz)
-      ? fetchContractWithMetadata(undefined, serverBaseUrl, undefined, { retries: 0 })
-      : fetchRangeContractWithMetadata(range, serverBaseUrl, { retries: 0 }, rangeView);
+    const completeKey = JSON.stringify([serverBaseUrl, range.from, range.to, reloadKey]);
+    const complete = completeLoadRef.current?.key === completeKey ? completeLoadRef.current : null;
+    const primaryLoad = !rangeView && complete
+      ? complete.loaded
+      : usesStaticContractFastPath(range, staticDeployment, env ? generatedNowMs : Date.now(), tz)
+        ? fetchContractWithMetadata(undefined, serverBaseUrl, undefined, { retries: 0 })
+        : fetchRangeContractWithMetadata(range, serverBaseUrl, { retries: 0 }, rangeView);
+    completeLoadRef.current = rangeView ? complete : { key: completeKey, loaded: primaryLoad };
+    if (rangeView && complete) {
+      // A complete env clears `rangeView`, so this effect runs again and finishes the
+      // load with the same answer. If the request failed, the next page asks again.
+      complete.loaded.then((loaded) => {
+        if (cancelled || fileEnvAuthoritativeRef.current || completeLoadRef.current !== complete) return;
+        setEnv(loaded.env);
+        setEnvAuthority("server");
+      }, () => {
+        if (completeLoadRef.current === complete) completeLoadRef.current = null;
+      });
+    }
     primaryLoad
       .then((loaded) => {
         if (cancelled) return;

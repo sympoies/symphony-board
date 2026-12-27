@@ -1809,8 +1809,36 @@ try {
     const rows = document.querySelectorAll('.items-page .item-row').length;
     return rows > 0 && !document.querySelector('[data-testid="range-load-banner"]') ? rows : null;
   })()`) || 0;
-  // Back to the Live landing the rest of the run expects.
+  // #977: a cold start on Live asks for the complete range. Opening Commits while
+  // that request runs, and then Items, must use its answer instead of a second one.
+  // First Items is opened before the answer, then after it arrived on Commits.
+  // The dates are in the route because the default range follows the fixture's old
+  // `generated_at` as soon as the first answer arrives, which would ask again.
   await send("Runtime.evaluate", { expression: "localStorage.setItem('symphony-board:default-tab','live')" });
+  const sharedRangeLoads = [];
+  for (const itemsFirst of [true, false]) {
+    // Another end date per round, so the cached answer of the last round is not shown.
+    const range = `from=2026-06-01&to=2026-06-${itemsFirst ? "10" : "09"}`;
+    const openPage = (page) => send("Runtime.evaluate", { expression: `location.hash = '#/${page}?${range}'` });
+    const nextRequest = async (count) => {
+      for (let i = 0; i < 100 && rangeRequestLog.length === count; i++) await sleep(50);
+    };
+    let urlsBefore = rangeRequestLog.length;
+    rangeResponseDelayMs = 4000;
+    await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/?shared-range=${itemsFirst}` });
+    await nextRequest(urlsBefore);
+    urlsBefore = rangeRequestLog.length;
+    await openPage("live");
+    await nextRequest(urlsBefore);
+    rangeResponseDelayMs = 0;
+    await openPage("commits");
+    await waitHtml("document.querySelector('.commits-page .commit-row')");
+    if (!itemsFirst) await sleep(4500);
+    await openPage("items");
+    await waitHtml("document.querySelector('.items-page .item-row')");
+    sharedRangeLoads.push(rangeRequestLog.slice(urlsBefore).map((url) => (url.includes("view=commits") ? "commits" : "complete")));
+  }
+  // Back to the Live landing the rest of the run expects.
   await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/` });
   await waitHtml("document.querySelector('.live-page') && document.querySelector('.tab-live.tab-on')");
   // #488: under the range-as-download model the selected range IS the primary
@@ -9228,6 +9256,7 @@ try {
     [commitsWhileLoading.hash === "#/commits" && commitsWhileLoading.rows > 0 && commitsWhileLoading.loadingView === false, `range view: Commits shows its loaded rows while the complete env loads (${JSON.stringify(commitsWhileLoading)})`],
     [backToCommitsUrls.length === 0, `range view: returning to Commits keeps the complete env without a new request (${JSON.stringify(backToCommitsUrls)})`],
     [Object.values(failedCompletePages).every((view) => view.retry === "Retry now" && view.tabs > 1 && view.page === false && view.counts === false && !view.headline.includes("cached data")), `range view: a failed complete request shows the error and Retry instead of slim counts (${JSON.stringify(failedCompletePages)})`],
+    [sharedRangeLoads.every((views) => JSON.stringify(views) === '["complete","commits"]'), `range view: Items uses the complete request that the Live landing started (${JSON.stringify(sharedRangeLoads)})`],
     [commitsAfterFailure > 0, `range view: Commits keeps its rows after a failed complete request (${commitsAfterFailure})`],
     [retriedItems === slimItemsRows, `range view: Retry loads the complete range and opens Items (${retriedItems} of ${slimItemsRows} rows)`],
     ...commitsLinkDecoration.map((result, index) => {
