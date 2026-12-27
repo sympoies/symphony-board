@@ -50,9 +50,15 @@ internal object ApkIntegrity {
         if (actual != sha256) throw UpdateRejected("sha256")
     }
 
+    // GET_SIGNATURES is needed on every version: Android 9, 10 and the first 13 release read an APK
+    // file's certificates only for that flag, and without them its signingInfo is null.
     @Suppress("DEPRECATION")
     fun signerFlags(sdk: Int): Int =
-        if (sdk >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        if (sdk >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
 
     fun requireTrustedUpgrade(
         installedCode: Long,

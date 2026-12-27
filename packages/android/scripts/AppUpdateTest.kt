@@ -1,7 +1,9 @@
 package com.sympoies.symphonyboard.android
 
+import android.content.pm.PackageManager
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -50,6 +52,18 @@ class AppUpdateTest {
             assertEquals("signer", rejection {
                 ApkIntegrity.requireTrustedUpgrade(1027021, 1027022, installed, signers)
             })
+        }
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun readsTheSignerOfADownloadedApkOnEverySupportedAndroid() {
+        for (sdk in 24..36) {
+            val flags = ApkIntegrity.signerFlags(sdk)
+            // Android 9, 10 and the first 13 release collect an APK file's signer only for this flag.
+            assertNotEquals("API $sdk", 0, flags and PackageManager.GET_SIGNATURES)
+            // Android 9 and later: the app reads the signer from signingInfo, which needs this one.
+            if (sdk >= 28) assertNotEquals("API $sdk", 0, flags and PackageManager.GET_SIGNING_CERTIFICATES)
         }
     }
 
