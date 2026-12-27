@@ -235,6 +235,7 @@ export class GitLabSource implements Source {
     let latest: string | null = null;
     let complete = true;
     let firstError: string | null = null;
+    let holdWatermark = false;
 
     const track = (node: any): void => {
       if (!latest || node.updatedAt > latest) latest = node.updatedAt;
@@ -265,6 +266,7 @@ export class GitLabSource implements Source {
         log.info(`[${this.descriptor.sourceId}] project ${path}: change_request fetched ${collected.length - before} records`);
       } catch (err) {
         log.warn(`[${this.descriptor.sourceId}] project ${path}: change_request fetch failed: ${(err as Error).message}`);
+        holdWatermark = true;
         complete = false;
         firstError ??= `${path} change_request: ${(err as Error).message}`;
       }
@@ -288,6 +290,7 @@ export class GitLabSource implements Source {
         log.info(`[${this.descriptor.sourceId}] project ${path}: issue fetched ${collected.length - before} records`);
       } catch (err) {
         log.warn(`[${this.descriptor.sourceId}] project ${path}: issue fetch failed: ${(err as Error).message}`);
+        holdWatermark = true;
         complete = false;
         firstError ??= `${path} issue: ${(err as Error).message}`;
       }
@@ -362,12 +365,16 @@ export class GitLabSource implements Source {
           log.info(`[${this.descriptor.sourceId}] project ${project}: activity fetched ${activity.records.length} records`);
         } catch (err) {
           log.warn(`[${this.descriptor.sourceId}] project ${project}: activity fetch failed: ${(err as Error).message}`);
+          holdWatermark = true;
           complete = false;
           firstError ??= `${project} activity: ${(err as Error).message}`;
         }
       }
     }
-    return { records, watermark: latest, complete, error: firstError };
+    // The watermark is per source, so advancing it past a project whose fetch
+    // failed would make the next incremental skip that project's older changes.
+    // Null keeps the stored one.
+    return { records, watermark: holdWatermark ? null : latest, complete, error: firstError };
   }
 
   async fetchRefresh(candidates: RefreshCandidate[], _opts: FetchOptions): Promise<FetchResult> {
