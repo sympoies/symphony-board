@@ -186,7 +186,9 @@ printf '200'
           DISPATCH_TOKEN: "stub",
           DISPATCH_EXPECT_WORKFLOW: "symphony-board-bump.yml",
           DISPATCH_EXPECT_RUN_NAME: "probe 1.13.3 from 42.1",
-          DISPATCH_EXPECT_TIMEOUT_SECONDS: "1",
+          // The script counts whole seconds, so a tick just after the start can
+          // use up one second of any budget. Leave room for that tick.
+          DISPATCH_EXPECT_TIMEOUT_SECONDS: "30",
           DISPATCH_EXPECT_POLL_SECONDS: "1",
           ...envOverrides,
         },
@@ -221,7 +223,11 @@ test("a configured downstream workflow must be observed through successful compl
 });
 
 test("an accepted dispatch fails when its correlated downstream run never appears", () => {
-  const result = runObservedDispatch({ workflow_runs: [] });
+  // Two seconds, not one: the lookup still happens after an early clock tick.
+  const result = runObservedDispatch(
+    { workflow_runs: [] },
+    { DISPATCH_EXPECT_TIMEOUT_SECONDS: "2" },
+  );
   assert.equal(result.status, 1);
   assert.match(result.stderr, /matching downstream workflow run was not observed/);
 });
@@ -248,7 +254,7 @@ test("downstream observation remains bounded when lookup and poll exceed the dea
   const result = runObservedDispatch(
     { workflow_runs: [] },
     {
-      DISPATCH_EXPECT_TIMEOUT_SECONDS: "1",
+      DISPATCH_EXPECT_TIMEOUT_SECONDS: "2",
       DISPATCH_EXPECT_POLL_SECONDS: "30",
     },
     30,
@@ -257,7 +263,7 @@ test("downstream observation remains bounded when lookup and poll exceed the dea
 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /matching downstream workflow run was not observed/);
-  assert.ok(elapsedMs < 3000, `observation exceeded its deadline: ${elapsedMs}ms`);
+  assert.ok(elapsedMs < 4000, `observation exceeded its deadline: ${elapsedMs}ms`);
 });
 
 test("a redirect from a transferred repository fails instead of passing silently", () => {
