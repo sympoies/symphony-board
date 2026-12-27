@@ -26,6 +26,7 @@ import { deriveActorKey } from "../model/actor.ts";
 import { parseTrackerRows, trackerEdges, trackerRefKey } from "../model/tracker.ts";
 import { providerObservedProfileUrl, providerPushUrl, type ProviderLinkSource } from "../provider-links.ts";
 import { GqlResponseError, isGithubHeavyQueryFailure, type GqlClient } from "./graphql.ts";
+import { SecondaryRateLimitWaits, isGithubSecondaryRateLimit } from "./http.ts";
 import type { RestClient } from "./rest.ts";
 import { mapWithConcurrency, resolveConcurrency } from "../lib/concurrency.ts";
 import { log } from "../log.ts";
@@ -326,6 +327,9 @@ export class GitHubSource implements Source {
     let complete = this.partialReason === null;
     let firstError: string | null = this.partialReason;
     let holdWatermark = this.partialReason !== null;
+    // Only a full sweep waits out a secondary rate limit. An incremental sync
+    // ends partial instead, and the next one reads the same changes.
+    const limitWaits = opts.full ? new SecondaryRateLimitWaits() : null;
     if (this.partialReason) {
       log.warn(`[${this.descriptor.sourceId}] ${this.partialReason}; marking sweep partial so unseen projects are not tombstoned`);
     }
@@ -334,9 +338,11 @@ export class GitHubSource implements Source {
       log.info(`[${this.descriptor.sourceId}] project ${project}: GraphQL fetch start`);
       const [owner, name] = project.split("/");
       const { gql } = this.clientsFor(project);
-      for (const kind of ["issue", "change_request"] as const) {
+      const kinds: Array<"issue" | "change_request"> = ["issue", "change_request"];
+      for (let kind = kinds.shift(); kind; kind = kinds.shift()) {
         const before = records.length;
         let failed = false;
+        let refsError: string | null = null;
         let cappedWithoutSince = false;
         try {
           if (kind === "change_request" && since) {
@@ -381,12 +387,7 @@ export class GitHubSource implements Source {
               // This loop is the only path that writes an issue's raw (full and
               // incremental alike; the by-number detail and CI refresh paths are
               // PR-only), so resolving here covers every tracker payload stored.
-              const refsError = kind === "issue" ? await this.resolveTrackerRefs(gql, project, node) : null;
-              if (refsError) {
-                holdWatermark = true;
-                complete = false;
-                firstError ??= refsError;
-              }
+              if (kind === "issue") refsError = (await this.resolveTrackerRefs(gql, project, node, opts.full)) ?? refsError;
               const payload = JSON.stringify(node);
               records.push({
                 entityKind: kind,
@@ -409,26 +410,45 @@ export class GitHubSource implements Source {
           }
         } catch (err) {
           failed = true;
+          // Read again from the first page, not from the cursor: pages are ordered
+          // by update time, so an item updated during the wait would move ahead of
+          // the cursor, stay unseen and be removed by the complete sweep.
+          if (await limitWaits?.beforeRetry(err, this.descriptor.sourceId, `project ${project}: ${kind}`)) {
+            records.length = before;
+            refsError = null;
+            kinds.unshift(kind);
+            continue;
+          }
           if (!cappedWithoutSince) holdWatermark = true;
           log.warn(`[${this.descriptor.sourceId}] project ${project}: ${kind} fetch failed: ${(err as Error).message}`);
           complete = false;
-          firstError ??= `${project} ${kind}: ${(err as Error).message}`;
+          firstError ??= refsError ?? `${project} ${kind}: ${(err as Error).message}`;
         } finally {
           const suffix = failed ? " before failure" : "";
           log.info(`[${this.descriptor.sourceId}] project ${project}: ${kind} fetched ${records.length - before} records${suffix}`);
         }
+        if (refsError) {
+          holdWatermark = true;
+          complete = false;
+          firstError ??= refsError;
+        }
       }
     }
-    for (const project of this.projects) {
+    const activityProjects = [...this.projects];
+    for (let project = activityProjects.shift(); project; project = activityProjects.shift()) {
       const { gql, rest } = this.clientsFor(project);
       if (!rest) continue;
       log.info(`[${this.descriptor.sourceId}] project ${project}: activity fetch start`);
       try {
-        const activity = await this.fetchRepoActivity(project, since, now, rest, gql);
+        const activity = await this.fetchRepoActivity(project, since, now, rest, gql, limitWaits);
         records.push(...activity.records);
         if (activity.latest && (!latest || activity.latest > latest)) latest = activity.latest;
         log.info(`[${this.descriptor.sourceId}] project ${project}: activity fetched ${activity.records.length} records`);
       } catch (err) {
+        if (await limitWaits?.beforeRetry(err, this.descriptor.sourceId, `project ${project}: activity`)) {
+          activityProjects.unshift(project);
+          continue;
+        }
         log.warn(`[${this.descriptor.sourceId}] project ${project}: activity fetch failed: ${(err as Error).message}`);
         holdWatermark = true;
         complete = false;
@@ -458,8 +478,9 @@ export class GitHubSource implements Source {
   // Returns the error when the lookup itself failed (the payload then carries
   // no map). The caller must mark the sweep incomplete: such a tracker re-emits
   // none of its edges, and a full + complete sweep tombstones every intra-source
-  // edge it did not see.
-  private async resolveTrackerRefs(gql: GqlClient, project: string, node: any): Promise<string | null> {
+  // edge it did not see. In a full sweep a secondary rate limit is thrown, so
+  // the project's issues are read again after the wait.
+  private async resolveTrackerRefs(gql: GqlClient, project: string, node: any, full: boolean): Promise<string | null> {
     const targets = trackerRefTargets(node, this.trackedProjects);
     if (targets.length === 0) return null;
     const resolved: TrackerRefs = {};
@@ -474,6 +495,7 @@ export class GitHubSource implements Source {
         }
       }
     } catch (err) {
+      if (full && isGithubSecondaryRateLimit(err)) throw err;
       log.warn(`[${this.descriptor.sourceId}] project ${project}: issue #${node?.number} tracker refs failed: ${(err as Error).message}`);
       return `${project} #${node?.number} tracker refs: ${(err as Error).message}`;
     }
@@ -821,7 +843,7 @@ export class GitHubSource implements Source {
     return out;
   }
 
-  private async fetchRepoActivity(project: string, since: string | null, now: string, rest: RestClient, gql: GqlClient): Promise<{ records: RawRecord[]; latest: string | null }> {
+  private async fetchRepoActivity(project: string, since: string | null, now: string, rest: RestClient, gql: GqlClient, limitWaits: SecondaryRateLimitWaits | null): Promise<{ records: RawRecord[]; latest: string | null }> {
     const [owner, name] = project.split("/");
     const defaultBranch = await this.fetchDefaultBranch(owner, name, rest);
     const records: RawRecord[] = [];
@@ -919,7 +941,7 @@ export class GitHubSource implements Source {
       }
     }
 
-    const facts = await this.fetchCommitFacts(project, owner, name, [...bySha.values()].map((e) => e.commit), gql);
+    const facts = await this.fetchCommitFacts(project, owner, name, [...bySha.values()].map((e) => e.commit), gql, limitWaits);
 
     for (const { commit, branches } of bySha.values()) {
       const fact = facts.get(String(commit.sha).toLowerCase());
@@ -972,6 +994,7 @@ export class GitHubSource implements Source {
     name: string | undefined,
     commits: readonly any[],
     gql: GqlClient,
+    limitWaits: SecondaryRateLimitWaits | null,
   ): Promise<Map<string, CommitFacts>> {
     const out = new Map<string, CommitFacts>();
     if (!owner || !name) return out;
@@ -1001,6 +1024,11 @@ export class GitHubSource implements Source {
           out.set(batch[j]!.sha, facts);
         }
       } catch (err) {
+        // A batch names its commits by sha, so it alone can be asked for again.
+        if (await limitWaits?.beforeRetry(err, this.descriptor.sourceId, `project ${project}: commit facts`)) {
+          i -= COMMIT_FACTS_BATCH;
+          continue;
+        }
         log.warn(`[${this.descriptor.sourceId}] project ${project}: commit facts batch failed: ${(err as Error).message}`);
         break;
       }

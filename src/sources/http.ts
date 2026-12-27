@@ -257,7 +257,9 @@ export function githubRateLimitInfo(headers: Headers, message: string): GitHubRa
   const resetAtMs = Number.isFinite(reset) && reset > 0 ? reset * 1000 : null;
 
   if (lower.includes("secondary rate limit") || lower.includes("abuse detection")) {
-    return { kind: "secondary", resetAtMs, retryAfterMs };
+    // The hourly budget's reset matters to a secondary limit only when that
+    // budget is empty too.
+    return { kind: "secondary", resetAtMs: headers.get("x-ratelimit-remaining") === "0" ? resetAtMs : null, retryAfterMs };
   }
   if (headers.get("x-ratelimit-remaining") === "0") {
     return { kind: "primary", resetAtMs, retryAfterMs };
@@ -520,6 +522,45 @@ export function nextAvailableToken(
 
 export function isGithubPrimaryRateLimit(provider: string, err: ProviderHttpError): boolean {
   return provider === "github" && err.rateLimit?.kind === "primary";
+}
+
+export function isGithubSecondaryRateLimit(err: unknown): boolean {
+  return err instanceof ProviderHttpError && err.rateLimit?.kind === "secondary";
+}
+
+// Waits when GitHub names no time. It asks for at least one minute, for longer
+// waits after each further failure, and for a limited number of retries:
+// https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api
+const SECONDARY_RATE_LIMIT_WAITS_MS: readonly number[] = [60_000, 120_000, 240_000];
+// The most one sweep may wait in total. A waiting sweep keeps the daemon's only
+// run slot, so incremental syncs wait with it, and it gets no provider answer,
+// so this stays below the health check's bound (HEARTBEAT_MAX_AGE_MS).
+const SECONDARY_RATE_LIMIT_TOTAL_WAIT_MS = 8 * 60_000;
+
+// The waits of ONE full sweep. The limit belongs to the credential, not to a
+// project, so all reads of the sweep share the attempts. A sweep requests one
+// thing at a time, so nothing else is sent while it waits here.
+export class SecondaryRateLimitWaits {
+  private waits = 0;
+  private waitedMs = 0;
+
+  // True after waiting: read again. False: another failure, or no attempt left.
+  async beforeRetry(err: unknown, sourceId: string, read: string): Promise<boolean> {
+    if (!(err instanceof ProviderHttpError) || !isGithubSecondaryRateLimit(err)) return false;
+    const backoffMs = SECONDARY_RATE_LIMIT_WAITS_MS[this.waits];
+    if (backoffMs === undefined) return false;
+    const { retryAfterMs, resetAtMs } = err.rateLimit!;
+    const waitMs = retryAfterMs ?? Math.max(backoffMs, (resetAtMs ?? 0) - Date.now());
+    if (this.waitedMs + waitMs > SECONDARY_RATE_LIMIT_TOTAL_WAIT_MS) return false;
+    this.waits++;
+    this.waitedMs += waitMs;
+    log.warn(
+      `[${sourceId}] ${read}: secondary rate limit; reading again in ${Math.ceil(waitMs / 1000)}s ` +
+      `(wait ${this.waits}/${SECONDARY_RATE_LIMIT_WAITS_MS.length} of this sweep)`,
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+    return true;
+  }
 }
 
 // Error raised when every token in the pool is cooled down. Carries the soonest
