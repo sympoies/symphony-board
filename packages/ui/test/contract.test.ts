@@ -238,7 +238,7 @@ test("fetchContractWithMetadata reports the resolved URL, decoded byte size, com
           ["content-encoding", "gzip"],
           ["content-length", "37"],
         ]),
-        text: async () => raw,
+        body: new Response(raw).body,
       };
     }) as unknown as typeof fetch;
     const loaded = await fetchContractWithMetadata("./contract.json", "https://board.example/app/", null, { retries: 0 });
@@ -270,7 +270,7 @@ test("fetchContractWithMetadata prefers Resource Timing transfer sizes when avai
         ["content-encoding", "gzip"],
         ["content-length", "999"],
       ]),
-      text: async () => raw,
+      body: new Response(raw).body,
     })) as unknown as typeof fetch;
     Object.defineProperty(globalThis, "performance", {
       configurable: true,
@@ -319,7 +319,7 @@ test("fetchContractWithMetadata probes the precompressed contract when native fe
         status: 200,
         url: String(url),
         headers: new Headers(),
-        text: async () => raw,
+        body: new Response(raw).body,
       };
     }) as unknown as typeof fetch;
 
@@ -391,7 +391,7 @@ test("fetchContractWithMetadata ignores SPA fallbacks when probing the precompre
         status: 200,
         url: String(url),
         headers: new Headers(),
-        text: async () => raw,
+        body: new Response(raw).body,
       };
     }) as unknown as typeof fetch;
 
@@ -421,7 +421,7 @@ test("fetchContractWithMetadata reads X-Encoded-Length when transfer headers are
         ["content-encoding", "gzip"],
         ["x-encoded-length", "1420233"],
       ]),
-      text: async () => raw,
+      body: new Response(raw).body,
     })) as unknown as typeof fetch;
 
     const loaded = await fetchContractWithMetadata("./api/range?from=2026-05-27&to=2026-06-26", "https://board.example/app/", null, { retries: 0 });
@@ -442,7 +442,7 @@ test("fetchRangeContractWithMetadata sends view only when asked, so older reques
     const seen: string[] = [];
     globalThis.fetch = (async (url: string) => {
       seen.push(String(url));
-      return { ok: true, status: 200, url: String(url), headers: new Headers(), text: async () => raw };
+      return { ok: true, status: 200, url: String(url), headers: new Headers(), body: new Response(raw).body };
     }) as unknown as typeof fetch;
     const range = { from: "2026-06-13", to: "2026-06-19" };
     await fetchRangeContractWithMetadata(range, "https://board.example/app/", { retries: 0 });
