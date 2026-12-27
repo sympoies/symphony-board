@@ -563,8 +563,9 @@ export function App() {
   // A slim env must never be rendered by a page that needs the complete one. It
   // stays loaded (so the range it anchors does not reseed) but shows the loading
   // view until the refetch the load effect issues for the changed `rangeView`
-  // lands; a failed refetch surfaces the error instead of loading forever.
-  const slimEnvStale = !!env?.range_query?.view && rangeView === undefined && envAuthority !== "file";
+  // lands; a failed refetch surfaces the error instead of loading forever. Going
+  // back to Commits meanwhile shows its slim rows again: that page needs no more.
+  const slimEnvStale = !!env?.range_query?.view && pageNeedsFullRange(page) && envAuthority !== "file";
   // #488: the primary env follows the selected range directly. File /
   // static-deploy envs keep their loaded payload and the views filter them to
   // activeRange client-side.
@@ -1872,6 +1873,12 @@ export function App() {
     );
   }
 
+  const shellHeader = env ? (
+    <Header env={env} sync={sync} hiddenSources={hiddenSources} refreshing={refreshingData} onRefresh={refreshData} />
+  ) : (
+    <BrandHeader />
+  );
+
   // The Live tab renders BEFORE the contract gates: it is contract-independent
   // (its own SSE/snapshot data path), so it must work even when the contract is
   // missing or failing to load. It keeps the shell header + tab bar so it reads
@@ -1879,11 +1886,7 @@ export function App() {
   if (route.page === "live") {
     return withProviderLinks(
       <div className="app app-wide">
-        {env ? (
-          <Header env={env} sync={sync} hiddenSources={hiddenSources} refreshing={refreshingData} onRefresh={refreshData} />
-        ) : (
-          <BrandHeader />
-        )}
+        {shellHeader}
         {pageTabs}
         <LivePage
           live={live}
@@ -1905,11 +1908,7 @@ export function App() {
   if (route.page === "settings") {
     return withProviderLinks(
       <div className="app app-wide">
-        {env ? (
-          <Header env={env} sync={sync} hiddenSources={hiddenSources} refreshing={refreshingData} onRefresh={refreshData} />
-        ) : (
-          <BrandHeader />
-        )}
+        {shellHeader}
         {pageTabs}
         {settingsPageEl}
       </div>
@@ -1963,7 +1962,16 @@ export function App() {
   // content yet" (contractLoadingViewVisible), NOT `loading` alone, so a board the
   // cold-start cache already painted is never hidden behind this overlay while the
   // background revalidation fetch runs — see the helper for the full rationale.
-  if ((slimEnvStale && !error) || contractLoadingViewVisible(loading, env !== null)) return <div className="state-msg">Loading contract…</div>;
+  // The tabs stay: a long range can take tens of seconds on a phone (#951).
+  if ((slimEnvStale && !error) || contractLoadingViewVisible(loading, env !== null)) {
+    return withProviderLinks(
+      <div className="app app-wide">
+        {shellHeader}
+        {pageTabs}
+        <div className="state-msg">Loading contract…</div>
+      </div>
+    );
+  }
 
   if (error && !env) {
     // First-run onboarding: the server is reachable and editable (the config

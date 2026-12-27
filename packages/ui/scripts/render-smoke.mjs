@@ -1711,10 +1711,10 @@ try {
 
   // The Live tab is OFF by default, so a hashless first open falls back to
   // Activity with NO Live tab in the bar (and — by design — the live-snapshot
-  // probe never fires). Capture that first as the opt-out assertion.
+  // probe never fires). Capture that first as the opt-out assertion. The tabs also
+  // show while the contract loads, so wait for the loaded page.
   const liveOffLanding = await waitValue(`(() => {
-    const tabs = document.querySelector('.page-tabs');
-    if (!tabs) return null;
+    if (!document.querySelector('.page-tabs') || !document.querySelector('.view-chrome')) return null;
     return JSON.stringify({ hash: location.hash, hasLiveTab: !!document.querySelector('.tab-live') });
   })()`);
   const liveSnapshotRequestsBeforeEnable = await liveSnapshotRequests();
@@ -1747,6 +1747,27 @@ try {
   await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/?slim-range-view=1` });
   await waitHtml("document.querySelector('.commits-page .commit-row')");
   const slimCommitsUrls = [...rangeRequestLog].slice(rangeUrlsBeforeSlim.length);
+  // #951: that complete request can take tens of seconds on a phone. The tabs must
+  // stay usable meanwhile, and Commits must show the rows it already has.
+  rangeResponseDelayMs = 3000;
+  await send("Runtime.evaluate", { expression: "location.hash = '#/items'" });
+  const itemsLoadingTabs = await waitValue(`(() => {
+    if (!document.querySelector('.state-msg')?.textContent.includes('Loading contract')) return null;
+    const tabs = Array.from(document.querySelectorAll('.page-tabs a.tab'));
+    const active = document.querySelector('.page-tabs .tab-on')?.textContent.trim() || '';
+    tabs.find((tab) => tab.textContent.trim() === 'Commits')?.click();
+    return { tabs: tabs.length, active };
+  })()`) || {};
+  await sleep(500);
+  const commitsWhileLoading = (await send("Runtime.evaluate", {
+    expression: `({
+      hash: location.hash,
+      rows: document.querySelectorAll('.commits-page .commit-row').length,
+      loadingView: !!document.querySelector('.state-msg'),
+    })`,
+    returnByValue: true,
+  })).result.value || {};
+  rangeResponseDelayMs = 500;
   await send("Runtime.evaluate", { expression: "location.hash = '#/items'" });
   await waitHtml("document.querySelector('.items-page .item-row')");
   const slimThenItemsUrls = [...rangeRequestLog].slice(rangeUrlsBeforeSlim.length + slimCommitsUrls.length);
@@ -9168,6 +9189,8 @@ try {
   const checks = [
     [slimCommitsUrls.length >= 1 && slimCommitsUrls.every((url) => url.includes("view=commits")), `range view: a cold start on Commits requests the slim commits view (${JSON.stringify(slimCommitsUrls)})`],
     [slimThenItemsUrls.length === 1 && !slimThenItemsUrls[0].includes("view=") && slimItemsRows > 0, `range view: opening Items replaces the slim env with one complete request (${JSON.stringify(slimThenItemsUrls)}, ${slimItemsRows} rows)`],
+    [itemsLoadingTabs.tabs > 1 && itemsLoadingTabs.active === "Items", `range view: the tabs stay while the complete env loads (${JSON.stringify(itemsLoadingTabs)})`],
+    [commitsWhileLoading.hash === "#/commits" && commitsWhileLoading.rows > 0 && commitsWhileLoading.loadingView === false, `range view: Commits shows its loaded rows while the complete env loads (${JSON.stringify(commitsWhileLoading)})`],
     [backToCommitsUrls.length === 0, `range view: returning to Commits keeps the complete env without a new request (${JSON.stringify(backToCommitsUrls)})`],
     ...commitsLinkDecoration.map((result, index) => {
       const width = [412, 1280][index];
