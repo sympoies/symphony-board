@@ -519,6 +519,12 @@ export class GitHubSource implements Source {
       if (stop || !conn.pageInfo?.hasNextPage) break;
       cursor = conn.pageInfo.endCursor;
       if (!cursor) throw new Error(`${project}: incremental PR page is missing an end cursor`);
+      // Fail before the detail lookups: the watermark is held, so every
+      // incremental until the next full sweep stops here again and would repeat
+      // one request per candidate.
+      if (page === MAX_PAGES - 1) {
+        throw new Error(`stopped after ${candidates.length} records with more pages left (cap ${MAX_PAGES * PAGE_SIZE})`);
+      }
     }
 
     const results = await mapWithConcurrency(candidates, resolveConcurrency(), async (candidate): Promise<ResolveOutcome> => {
@@ -1066,12 +1072,10 @@ export class GitHubSource implements Source {
 
   private async fetchDefaultBranch(owner: string | undefined, name: string | undefined, rest: RestClient): Promise<string | null> {
     if (!owner || !name) return null;
-    try {
-      const repo = await rest<any>(`repos/${owner}/${name}`);
-      return cleanText(repo?.default_branch);
-    } catch {
-      return null;
-    }
+    // A failed lookup must fail the activity fetch: without the default branch
+    // no side branch is compared, and a complete sweep would not retry them.
+    const repo = await rest<any>(`repos/${owner}/${name}`);
+    return cleanText(repo?.default_branch);
   }
 
   private normalizeActivity(raw: RawRecord): NormalizedBundle | null {

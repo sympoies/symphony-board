@@ -174,6 +174,31 @@ test("GitHub incremental PR detail failure keeps successful records and retries 
   assert.equal(detailNumbers.filter((number) => number === 11).length, 2, "the failed PR is retried on the next incremental");
 });
 
+test("a GitHub incremental sweep that stops at the pull request page cap is partial and holds the watermark", async () => {
+  const at = (index: number) => new Date(Date.parse("2026-06-10T00:00:00Z") - index * 1000).toISOString();
+  const prs = Array.from({ length: 2101 }, (_, i) => ({ ...prNode(`PR_${i}`, "OPEN", "MERGEABLE"), number: i + 1, updatedAt: at(i) }));
+  const manyPrs: GqlClient = (async (query: string, vars?: Record<string, unknown>) => {
+    if (/\bpullRequest\s*\(/.test(query)) return { repository: { pullRequest: prs[Number(vars?.number) - 1] } };
+    if (query.includes("pullRequests(")) {
+      const start = Number(vars?.cursor ?? 0);
+      const end = start + 50;
+      return { repository: { pullRequests: { pageInfo: { hasNextPage: end < prs.length, endCursor: String(end) }, nodes: prs.slice(start, end) } } };
+    }
+    return { repository: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } };
+  }) as GqlClient;
+
+  const src = new GitHubSource(DESC, manyPrs, ["o/r"]);
+  const capped = await src.fetch({ since: "2026-06-01T00:00:00Z", full: false });
+  assert.equal(capped.complete, false, "101 changed pull requests were not read");
+  assert.match(capped.error ?? "", /o\/r change_request: stopped after 2000 records with more pages left/);
+  assert.equal(capped.watermark, null, "the unread pull requests are newer than the stored watermark, so it is held");
+
+  const full = await src.fetch({ since: "2026-06-01T00:00:00Z", full: true });
+  assert.equal(full.records.length, prs.length, "the next full sweep reads the pull requests past the cap");
+  assert.equal(full.complete, true);
+  assert.equal(full.watermark, at(0));
+});
+
 test("GitHub item queries request provider body text", async () => {
   const queries: string[] = [];
   const gql: GqlClient = (async (query: string) => {
@@ -557,6 +582,34 @@ test("a side branch deleted before its compare is skipped without failing the sw
   assert.equal(res.complete, true, "a vanished side branch is branch lifecycle, not an incomplete sweep");
   const commits = res.records.filter((r) => r.entityKind === "activity").map((r) => src.normalize(r)!.activities[0]!).filter((a) => a.kind === "commit");
   assert.deepEqual(commits.map((a) => (a.details as any).sha), ["aaa111"], "the default feed still lands");
+});
+
+test("a failed GitHub default-branch lookup holds the watermark, and the next incremental reads the side branch", async () => {
+  let failing = true;
+  const rest: RestClient = async <T = any>(path: string): Promise<T> => {
+    if (path === "repos/o/r") {
+      if (failing) throw new Error("REST HTTP 500: Server Error");
+      return { default_branch: "main" } as T;
+    }
+    if (path === "repos/o/r/commits") return [ghMainCommit] as T;
+    if (path === "repos/o/r/activity") return [ghPush("refs/heads/feature-x", "2026-06-09T11:31:00Z")] as T;
+    if (path === "repos/o/r/compare/main...feature-x") return { commits: [ghSideCommit] } as T;
+    if (isGitHubCommentActivityPath(path)) return [] as T;
+    throw new Error(`unexpected REST path ${path}`);
+  };
+
+  const src = new GitHubSource(DESC, gql, ["o/r"], rest);
+  const res = await src.fetch({ since: "2026-06-01T00:00:00Z", full: false });
+  assert.equal(res.complete, false, "side branches cannot be compared without the default branch");
+  assert.match(res.error ?? "", /o\/r activity: REST HTTP 500/);
+  assert.equal(res.watermark, null);
+
+  failing = false;
+  const retry = await src.fetch({ since: "2026-06-01T00:00:00Z", full: false });
+  const commits = retry.records.filter((r) => r.entityKind === "activity").map((r) => src.normalize(r)!.activities[0]!).filter((a) => a.kind === "commit");
+  assert.deepEqual(commits.map((a) => (a.details as any).sha).sort(), ["aaa111", "bbb222"]);
+  assert.equal(retry.complete, true);
+  assert.equal(retry.watermark, "2026-06-10T00:00:00Z");
 });
 
 test("a GitHub repository with no commits yet completes its sweep with no commit activity", async () => {
@@ -2728,6 +2781,69 @@ test("GitLab resolve folds per-item errors in input order and still records ever
     assert.ok(peak > 1 && peak <= 2, `peak in-flight ${peak} should be bounded by 2`);
   });
 });
+
+for (const { sweep, failingFetch } of [
+  { sweep: "full", failingFetch: "issue" },
+  { sweep: "incremental", failingFetch: "change_request" },
+  { sweep: "incremental", failingFetch: "activity" },
+] as const) {
+  test(`a project whose ${failingFetch} fetch fails in a GitLab ${sweep} sweep is caught up by the next incremental`, async () => {
+    // Each change time stands for one issue, one merge request and one commit, newest first.
+    const changes: Record<string, string[]> = {
+      "g/ok": ["2026-06-01T00:00:00Z"],
+      "g/flaky": ["2026-06-01T00:00:00Z"],
+    };
+    let failing = false;
+    const failIf = (project: string, fetchKind: string): void => {
+      if (failing && project === "g/flaky" && fetchKind === failingFetch) throw new Error("temporary failure");
+    };
+    const twoProjects: GqlClient = (async (query: string, vars?: Record<string, unknown>) => {
+      if (query.includes("(iid")) return {}; // per-item resolve: nothing linked
+      const project = String(vars?.path);
+      const kind = query.includes("mergeRequests(") ? "change_request" : "issue";
+      failIf(project, kind);
+      const nodes = changes[project]!.map((updatedAt) => glNode(`${project} ${kind} ${updatedAt}`, updatedAt, { updatedAt }));
+      const conn = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
+      return { project: kind === "issue" ? { issues: conn } : { mergeRequests: conn } };
+    }) as GqlClient;
+    const rest: RestClient = async <T = any>(path: string, params?: Record<string, string | number | boolean | null | undefined>): Promise<T> => {
+      const [, encoded, surface] = /^projects\/([^/]+)\/?(.*)$/.exec(path)!;
+      const project = decodeURIComponent(encoded!);
+      if (surface === "") return { default_branch: "main" } as T;
+      if (surface !== "repository/commits") return [] as T;
+      failIf(project, "activity");
+      return changes[project]!
+        .filter((at) => !params?.since || at >= String(params.since))
+        .map((at) => ({ id: `${project} ${at}`, title: `${project} activity ${at}`, committed_date: at, stats: { additions: 1, deletions: 0 } })) as T;
+    };
+
+    const db = await openSqliteStore(":memory:");
+    const src = new GitLabSource(GL_DESC, twoProjects, ["g/ok", "g/flaky"], rest);
+    const run = async (full: boolean) =>
+      syncSource(db, src, full ? null : await db.getWatermark(GL_DESC.sourceId), { full, dryRun: false });
+
+    assert.equal((await run(true)).status, "ok");
+    assert.equal(await db.getWatermark(GL_DESC.sourceId), "2026-06-01T00:00:00Z");
+
+    // Both projects change before the partial sweep; the covered one is newer.
+    changes["g/ok"]!.unshift("2026-06-10T00:00:00Z");
+    changes["g/flaky"]!.unshift("2026-06-08T00:00:00Z");
+    failing = true;
+    assert.equal((await run(sweep === "full")).status, "partial");
+
+    failing = false;
+    assert.equal((await run(false)).status, "ok");
+    const stored = [
+      ...(await db.listLiveItems()).map((row) => row.external_id),
+      ...(await db.listActivities()).filter((row) => row.kind === "commit").map((row) => row.title),
+    ];
+    const expected = Object.entries(changes).flatMap(([project, times]) =>
+      times.flatMap((at) => ["issue", "change_request", "activity"].map((kind) => `${project} ${kind} ${at}`)));
+    assert.deepEqual(stored.sort(), expected.sort(), "the incremental reads the failed project's change from before the partial sweep");
+    assert.equal(await db.getWatermark(GL_DESC.sourceId), "2026-06-10T00:00:00Z", "a complete sweep advances the watermark");
+    await db.close();
+  });
+}
 
 test("GitLab CI refresh folds per-candidate errors in input order, dropping failed records", async () => {
   await withResolveConcurrency("2", async () => {
