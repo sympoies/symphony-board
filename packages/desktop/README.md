@@ -25,6 +25,9 @@ Release bundle output:
 packages/desktop/src-tauri/target/release/bundle/macos/Symphony Board.app
 ```
 
+The app [updates itself](../../docs/running.md#client-updates) from GitHub Releases
+through `packages/desktop-updater`, which the standalone app shares.
+
 Local builds require no paid Apple Developer Program membership and are not
 notarized. To install a downloaded unsigned release zip, see
 [docs/running.md](../../docs/running.md#installing-unsigned-macos-release-zips).

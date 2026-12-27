@@ -61,6 +61,18 @@ keytool -genkeypair -v -keystore symphony-board-release.jks \
 Switching from a debug-signed install to a release-signed one requires a
 one-time uninstall.
 
+## In-App Updates
+
+The app [updates itself](../../docs/running.md#client-updates) from GitHub
+Releases. `scripts/AppUpdate.kt` downloads and verifies the APK and
+`scripts/AppUpdateTest.kt` covers its checks; `prepare-generated-android.mjs`
+copies both into the generated project and adds the manifest entries. After
+`pnpm android:build:apk`, run the tests from `src-tauri/gen/android`:
+
+```sh
+./gradlew :app:testUniversalReleaseUnitTest --tests '*.AppUpdateTest'
+```
+
 ## CI: build + publish the APK on release
 
 `.github/workflows/release-apk.yml` builds a **signed universal** release APK
