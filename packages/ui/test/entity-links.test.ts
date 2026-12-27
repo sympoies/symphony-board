@@ -39,6 +39,27 @@ test("commit display names never become guessed usernames; provider handles and 
   assert.deepEqual(actorDestinations([row({ actor: null })], "unknown", EMPTY_ACTOR_INDEX), []);
 });
 
+// The Commits rail looks up every branch and author on each render, so a scan of
+// the whole range per lookup froze the page while a sync status poll ran (#951).
+test("looking up more branches or actors does not read the rows again", () => {
+  let reads = 0;
+  const rows = Array.from({ length: 5 }, (_, i) => {
+    const activity = row({ actor: `author-${i}`, project_path: `group/project-${i}` });
+    return Object.defineProperty(activity, "details", { get: () => { reads += 1; return { branches: ["main", `branch-${i}`] }; } });
+  });
+  assert.equal(branchDestinations(rows, "main").length, 5);
+  assert.equal(actorDestinations(rows, "author-0", EMPTY_ACTOR_INDEX).length, 1);
+  const first = reads;
+  for (let i = 0; i < 5; i++) {
+    assert.deepEqual(branchDestinations(rows, `branch-${i}`).map((entry) => entry.entity.projectPath), [`group/project-${i}`]);
+    assert.equal(actorDestinations(rows, `author-${i}`, EMPTY_ACTOR_INDEX).length, 1);
+  }
+  assert.equal(reads, first);
+  // The same rows under another identity merge must not reuse the first answer.
+  const merged = { canonical: new Map([["author-0", "Author"], ["author-1", "Author"]]), bots: new Set<string>() };
+  assert.equal(actorDestinations(rows, "Author", merged).length, 2);
+});
+
 test("profile aliases are source-specific and ambiguous display names remain unlinked", () => {
   const actor = (profile_url: string, aliases: string[] = []): RepoMetricActorDTO => ({ actor: "Contributor", actor_key: "person:contributor", display_name: "Contributor", profile_url, aliases, activities: 1, commits: 1, items_opened: 0, change_requests_merged: 0 });
   const index = profileIndex([
