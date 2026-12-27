@@ -2845,6 +2845,83 @@ for (const { sweep, failingFetch } of [
   });
 }
 
+// `count` changed items of one kind, newest first and one second apart, served
+// 50 per page with an offset cursor; the other kind is empty.
+function glPagedSource(kind: "issue" | "change_request", count: number): { src: GitLabSource; newest: string; resolves: () => number } {
+  const at = (index: number) => new Date(Date.parse("2026-06-10T00:00:00Z") - index * 1000).toISOString();
+  const nodes = Array.from({ length: count }, (_, i) => glNode(`gid:${kind}_${i}`, String(i + 1), { updatedAt: at(i) }));
+  let resolves = 0;
+  const paged: GqlClient = (async (query: string, vars?: Record<string, unknown>) => {
+    if (query.includes("(iid")) {
+      resolves++;
+      return {};
+    }
+    const queried = query.includes("mergeRequests(") ? "change_request" : "issue";
+    const start = Number(vars?.cursor ?? 0);
+    const end = start + 50;
+    const conn = queried === kind
+      ? { pageInfo: { hasNextPage: end < nodes.length, endCursor: String(end) }, nodes: nodes.slice(start, end) }
+      : { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+    return { project: queried === "issue" ? { issues: conn } : { mergeRequests: conn } };
+  }) as GqlClient;
+  return { src: new GitLabSource(GL_DESC, paged, ["g/p"]), newest: at(0), resolves: () => resolves };
+}
+
+for (const kind of ["change_request", "issue"] as const) {
+  test(`a GitLab incremental sweep that stops at the ${kind} page cap is partial and holds the watermark`, async () => {
+    const { src, newest, resolves } = glPagedSource(kind, 2101);
+    const capped = await src.fetch({ since: "2026-06-01T00:00:00Z", full: false });
+    assert.equal(capped.complete, false, "101 changed items were not read");
+    assert.match(capped.error ?? "", new RegExp(`g/p ${kind}: stopped after 2000 records with more pages left`));
+    assert.equal(capped.watermark, null, "the unread items are newer than the stored watermark, so it is held");
+    assert.equal(resolves(), 0, "a sweep that will stop here again spends no per-item lookups");
+
+    const full = await src.fetch({ since: "2026-06-01T00:00:00Z", full: true });
+    assert.equal(full.records.length, 2101, "the next full sweep reads the items past the incremental cap");
+    assert.equal(full.complete, true);
+    assert.equal(full.watermark, newest);
+  });
+}
+
+test("a GitLab full sweep that stops at the page cap is partial, so the unread items are not tombstoned", async () => {
+  const { src, newest } = glPagedSource("change_request", 4001);
+  const res = await src.fetch({ since: null, full: true });
+  assert.equal(res.complete, false, "one merge request was not read");
+  assert.match(res.error ?? "", /g\/p change_request: stopped after 4000 records with more pages left/);
+  assert.equal(res.records.length, 4000, "what was read is kept");
+  assert.equal(res.watermark, newest, "only older items are missing, so the watermark still advances");
+});
+
+test("a failed GitLab default-branch lookup holds the watermark, and the next incremental reads the side branch", async () => {
+  let failing = true;
+  const commit = (id: string) => ({ id, title: id, committed_date: "2026-06-09T11:30:00Z", stats: { additions: 1, deletions: 0 } });
+  const push = { id: 10, action_name: "pushed to", created_at: "2026-06-09T11:31:00Z", push_data: { ref: "feature-x", ref_type: "branch", action: "pushed" } };
+  const rest: RestClient = async <T = any>(path: string): Promise<T> => {
+    if (path === "projects/g%2Fp") {
+      if (failing) throw new Error("REST HTTP 500: Server Error");
+      return { default_branch: "main" } as T;
+    }
+    if (path === "projects/g%2Fp/repository/commits") return [commit("aaa111")] as T;
+    if (path === "projects/g%2Fp/events") return [push] as T;
+    if (path === "projects/g%2Fp/repository/compare") return { commits: [commit("bbb222")] } as T;
+    if (path === "projects/g%2Fp/merge_requests") return [] as T;
+    throw new Error(`unexpected REST path ${path}`);
+  };
+
+  const src = new GitLabSource(GL_DESC, glGql, ["g/p"], rest);
+  const res = await src.fetch({ since: "2026-06-01T00:00:00Z", full: false });
+  assert.equal(res.complete, false, "side branches cannot be compared without the default branch");
+  assert.match(res.error ?? "", /g\/p activity: REST HTTP 500/);
+  assert.equal(res.watermark, null);
+
+  failing = false;
+  const retry = await src.fetch({ since: "2026-06-01T00:00:00Z", full: false });
+  const commits = retry.records.filter((r) => r.entityKind === "activity").map((r) => src.normalize(r)!.activities[0]!).filter((a) => a.kind === "commit");
+  assert.deepEqual(commits.map((a) => (a.details as any).sha).sort(), ["aaa111", "bbb222"]);
+  assert.equal(retry.complete, true);
+  assert.ok(retry.watermark, "a complete sweep advances the watermark");
+});
+
 test("GitLab CI refresh folds per-candidate errors in input order, dropping failed records", async () => {
   await withResolveConcurrency("2", async () => {
     const okNode = (iid: string) => glNode(`gid:MR_${iid}`, iid, {

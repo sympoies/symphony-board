@@ -171,13 +171,15 @@ errors cause incomplete runs).
 - The watermark is per source. A failed issue, PR/MR, or activity fetch in any
   project keeps it unchanged, in full and incremental sweeps, so the next
   incremental reads what that project missed. A project that always fails
-  therefore holds it back for the whole source. A failed GitHub default-branch
-  lookup fails the activity fetch.
-- A GitHub sweep without a stored watermark or a full sweep that only stops at
-  the record cap still advances the watermark: the unread items are older than
-  every item read. An incremental PR probe that stops at its cap (2,000 PRs)
-  keeps it and resolves none of them. Later incrementals stop at the same cap,
-  so the next full sweep reads those PRs.
+  therefore holds it back for the whole source. A failed default-branch lookup
+  fails the activity fetch.
+- Stopping at a cap with pages left is partial. A sweep without a stored
+  watermark or a full sweep that only stops at its cap (4,000 records per
+  connection) still advances the watermark: the unread items are older than
+  every item read. A GitHub incremental PR probe or a GitLab incremental issue
+  or MR list that stops at its cap (2,000) keeps it and resolves none of them.
+  Later incrementals stop at the same cap, so the next full sweep reads those
+  items.
 
 ## Provider Mapping
 
