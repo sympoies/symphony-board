@@ -57,7 +57,10 @@ import { log } from "../log.ts";
 
 const API_VERSION = "gitlab.graphql";
 const PAGE_SIZE = 50;
-const MAX_PAGES = 40;
+const MAX_PAGES = 40; // incremental safety cap (2000 items/connection)
+// A sweep with no lower bound reaches further, so it can read what a capped
+// incremental left unread.
+const MAX_FULL_PAGES = 80;
 const MAX_REST_PAGES = 10;
 const NOTES_PAGE = 50; // system notes per item (fetched per-item to stay under the complexity limit)
 // Per-sweep ceiling on the single-commit stats GETs a project may spend on its
@@ -231,6 +234,7 @@ export class GitLabSource implements Source {
 
   async fetch(opts: FetchOptions): Promise<FetchResult> {
     const since = opts.full ? null : opts.since;
+    const maxPages = since ? MAX_PAGES : MAX_FULL_PAGES;
     const now = new Date().toISOString();
     let latest: string | null = null;
     let complete = true;
@@ -245,12 +249,17 @@ export class GitLabSource implements Source {
     const collected: Array<{ kind: "issue" | "change_request"; node: any; project: string }> = [];
 
     // --- pass 1: bulk-fetch every project's MRs and issues ---
+    // Stopping at the page cap with pages left makes the sweep partial, so the
+    // unread items are not tombstoned. An incremental drops what it read of that
+    // list: it holds the watermark, so every incremental until the next full
+    // sweep stops here again and would repeat one resolve per item.
     for (const path of this.projects) {
       log.info(`[${this.descriptor.sourceId}] project ${path}: bulk fetch start`);
+      let cappedWithoutSince = false;
       try {
         const before = collected.length;
         let cursor: string | null = null;
-        mrPages: for (let page = 0; page < MAX_PAGES; page++) {
+        mrPages: for (let page = 1; ; page++) {
           const data: any = await this.gql(MR_Q, { path, cursor });
           const conn = data?.project?.mergeRequests;
           if (!conn) break;
@@ -261,20 +270,27 @@ export class GitLabSource implements Source {
             collected.push({ kind: "change_request", node, project: path });
           }
           if (!conn.pageInfo.hasNextPage) break;
+          if (page === maxPages) {
+            const read = collected.length - before;
+            if (since) collected.length = before;
+            else cappedWithoutSince = true;
+            throw new Error(`stopped after ${read} records with more pages left`);
+          }
           cursor = conn.pageInfo.endCursor;
         }
         log.info(`[${this.descriptor.sourceId}] project ${path}: change_request fetched ${collected.length - before} records`);
       } catch (err) {
         log.warn(`[${this.descriptor.sourceId}] project ${path}: change_request fetch failed: ${(err as Error).message}`);
-        holdWatermark = true;
+        if (!cappedWithoutSince) holdWatermark = true;
         complete = false;
         firstError ??= `${path} change_request: ${(err as Error).message}`;
       }
 
+      cappedWithoutSince = false;
       try {
         const before = collected.length;
         let cursor: string | null = null;
-        issuePages: for (let page = 0; page < MAX_PAGES; page++) {
+        issuePages: for (let page = 1; ; page++) {
           const data: any = await this.gql(ISSUE_Q, { path, cursor });
           const conn = data?.project?.issues;
           if (!conn) break;
@@ -285,12 +301,18 @@ export class GitLabSource implements Source {
             collected.push({ kind: "issue", node, project: path });
           }
           if (!conn.pageInfo.hasNextPage) break;
+          if (page === maxPages) {
+            const read = collected.length - before;
+            if (since) collected.length = before;
+            else cappedWithoutSince = true;
+            throw new Error(`stopped after ${read} records with more pages left`);
+          }
           cursor = conn.pageInfo.endCursor;
         }
         log.info(`[${this.descriptor.sourceId}] project ${path}: issue fetched ${collected.length - before} records`);
       } catch (err) {
         log.warn(`[${this.descriptor.sourceId}] project ${path}: issue fetch failed: ${(err as Error).message}`);
-        holdWatermark = true;
+        if (!cappedWithoutSince) holdWatermark = true;
         complete = false;
         firstError ??= `${path} issue: ${(err as Error).message}`;
       }
@@ -373,7 +395,8 @@ export class GitLabSource implements Source {
     }
     // The watermark is per source, so advancing it past a project whose fetch
     // failed would make the next incremental skip that project's older changes.
-    // Null keeps the stored one.
+    // Null keeps the stored one. Stopping at the page cap with no `since` still
+    // advances it: rows come newest first, so only older items are missing.
     return { records, watermark: holdWatermark ? null : latest, complete, error: firstError };
   }
 
@@ -904,12 +927,10 @@ export class GitLabSource implements Source {
 
   private async fetchDefaultBranch(projectId: string): Promise<string | null> {
     if (!this.rest) return null;
-    try {
-      const project = await this.rest<any>(`projects/${projectId}`);
-      return cleanText(project?.default_branch);
-    } catch {
-      return null;
-    }
+    // A failed lookup must fail the activity fetch: without the default branch
+    // no side branch is compared, and a complete sweep would not retry them.
+    const project = await this.rest<any>(`projects/${projectId}`);
+    return cleanText(project?.default_branch);
   }
 
   private normalizeActivity(raw: RawRecord): NormalizedBundle | null {
