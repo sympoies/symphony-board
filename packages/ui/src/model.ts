@@ -20,7 +20,7 @@ import type {
 } from "@symphony-board/contract";
 import { programChildName, type ProgramChildStatus, type ProgramRollup } from "./program.ts";
 import { SPOTLIGHT_LANES as SPOTLIGHT_LANE_CONFIG, type SpotlightLaneConfig } from "./spotlight.config.ts";
-import { zonedDateOnly, zonedWeekday, zonedHour, zonedDayStartIso, zonedDayEndIso, shiftDateOnly } from "./tz.ts";
+import { zonedDateOnly, zonedDayAndHour, zonedWeekday, zonedHour, zonedDayStartIso, zonedDayEndIso, shiftDateOnly } from "./tz.ts";
 
 // The board buckets calendar days in this IANA zone (from the contract's
 // `timezone`, defaulting to UTC). Threaded through the time-range presets,
@@ -1412,12 +1412,20 @@ const COMMIT_EXPANDED_PANEL_MAIN_GAP_PX = 6;
 export const COMMIT_DEFAULT_VIEWPORT_PX = 680;
 const COMMIT_OVERSCAN_ROWS = 8;
 
-// A commit's instant mapped to a calendar day in the viewer's timezone — the
-// key the timeline groups rows under for its date separators.
-function commitDateKey(iso: string, tz: string): string {
-  const parsed = Date.parse(iso);
-  if (!Number.isFinite(parsed)) return "unknown";
-  return zonedDateOnly(parsed, tz);
+// A row's calendar day and hour in a zone, remembered on the row. The Commits page
+// reads them in up to eight passes over the same rows -- the list layout, per-day
+// counts, a day-by-hour grid, a series per author -- and the rows are the
+// contract's own objects, which outlive a render and a page switch.
+//
+// Keyed weakly, so a replaced contract takes its entries with it, and by zone,
+// so changing the zone recomputes instead of returning yesterday's bucket.
+type DayAndHour = ReturnType<typeof zonedDayAndHour>;
+const activityDays = new WeakMap<ActivityDTO, { tz: string; parts: DayAndHour }>();
+
+export function activityDayAndHour(a: ActivityDTO, tz: string): DayAndHour {
+  let cached = activityDays.get(a);
+  if (cached?.tz !== tz) activityDays.set(a, (cached = { tz, parts: zonedDayAndHour(a.occurred_at, tz) }));
+  return cached.parts;
 }
 
 export interface CommitVirtualRow {
@@ -1463,7 +1471,7 @@ export function buildCommitRows({
   const narrow = rowBodyHeight > COMMIT_ROW_BODY_HEIGHT_PX;
 
   commits.forEach((commit, index) => {
-    const key = commitDateKey(commit.occurred_at, timezone);
+    const key = activityDayAndHour(commit, timezone)?.date ?? "unknown";
     // A TRANSITION marker, not a group header: the first row has no previous day
     // to differ from, so it carries none. Giving it one made the opening row 22px
     // taller than every other and pushed the whole list down against the digest
@@ -1472,12 +1480,13 @@ export function buildCommitRows({
     // list already names the first day.
     const showDate = previousDateKey !== null && previousDateKey !== key;
     const body = commitBody(commit);
-    const expanded = body !== null && activityKey(commit) === expandedBodyId;
+    const id = activityKey(commit);
+    const expanded = body !== null && id === expandedBodyId;
     // A measured height wins for any row (collapsed or expanded). Until a row is
     // measured, estimate: expanded rows add the body panel; collapsed rows fall
     // back to the per-layout row-body height.
     const bodyHeight =
-      measuredBodyHeights.get(activityKey(commit)) ??
+      measuredBodyHeights.get(id) ??
       (expanded
         ? rowBodyHeight + estimateCommitBodyPanelHeight(body, narrow) + COMMIT_EXPANDED_PANEL_MAIN_GAP_PX
         : rowBodyHeight);
@@ -1900,7 +1909,17 @@ export function commitStats(activity: ActivityDTO): CommitStats | null {
 // is the point.
 const COMMIT_REF_KEYS = ["ref", "refs", "branch", "branches"] as const;
 
-export function commitBranches(activity: ActivityDTO): string[] {
+const branchesByCommit = new WeakMap<ActivityDTO, readonly string[]>();
+
+// Remembered on the row like its day: the filters, the rail, the overview and the
+// links each ask for every commit's branches when the Commits page opens (#951).
+export function commitBranches(activity: ActivityDTO): readonly string[] {
+  let branches = branchesByCommit.get(activity);
+  if (!branches) branchesByCommit.set(activity, (branches = readCommitBranches(activity)));
+  return branches;
+}
+
+function readCommitBranches(activity: ActivityDTO): string[] {
   const refs = [
     ...detailTextList(activity.details, "ref"),
     ...detailTextList(activity.details, "refs"),
