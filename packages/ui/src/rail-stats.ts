@@ -1,6 +1,6 @@
 import type { ActivityDTO, ActorDirectoryDTO, CommitFileStatsDTO, ReviewThreadDTO } from "@symphony-board/contract";
-import { zonedDateOnly, zonedHour } from "./tz.ts";
 import {
+  activityDayAndHour,
   commitBranches,
   commitChangeRequest,
   commitDefaultBranch,
@@ -89,41 +89,13 @@ export function actorsOf(directory: ActorDirectoryDTO | null | undefined, name: 
   return actors.length > 0 ? [...new Set(actors)] : [name];
 }
 
-// A row's calendar day and hour in a zone, computed once per row.
-//
-// Zoning a timestamp goes through Intl and costs about 5us, which is nothing
-// for one pass and is the whole cost of this module for seven. The Commits
-// wide-panes tier draws that many views of the same rows -- per-day counts, a
-// stack, lines changed, a day-by-hour grid, a series per author -- and at 25k
-// rows each extra pass was another ~125ms on every filter change. The rows are
-// the contract's own objects and outlive a render, so the answer is remembered
-// on the object: the first view to ask pays, the rest read it back.
-//
-// Keyed weakly, so a replaced contract takes its entries with it, and by zone,
-// so changing the zone recomputes instead of returning yesterday's bucket.
-type ZonedParts = { tz: string; date: string; hour: number | null };
-const zonedParts = new WeakMap<ActivityDTO, ZonedParts | null>();
-
-function zonedOf(a: ActivityDTO, tz: string): ZonedParts | null {
-  const cached = zonedParts.get(a);
-  if (cached !== undefined && (cached === null || cached.tz === tz)) return cached;
-  const ms = Date.parse(a.occurred_at);
-  const parts = Number.isFinite(ms) ? { tz, date: zonedDateOnly(ms, tz), hour: null } : null;
-  zonedParts.set(a, parts);
-  return parts;
-}
-
 // The zoned `YYYY-MM-DD` a row falls on, or null for an unparseable instant.
 function zonedDateOf(a: ActivityDTO, tz: string): string | null {
-  return zonedOf(a, tz)?.date ?? null;
+  return activityDayAndHour(a, tz)?.date ?? null;
 }
 
-// The zoned hour, filled in on first use: only two of the views need it.
 function zonedHourOf(a: ActivityDTO, tz: string): number | null {
-  const parts = zonedOf(a, tz);
-  if (!parts) return null;
-  if (parts.hour === null) parts.hour = zonedHour(Date.parse(a.occurred_at), tz);
-  return parts.hour;
+  return activityDayAndHour(a, tz)?.hour ?? null;
 }
 
 // Rank by author. `actor` is nullable in the contract and a null author is not a

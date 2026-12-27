@@ -1066,6 +1066,36 @@ test("buildCommitRows stacks date separators and expanded-body height into each 
   assert.equal(rows[0]!.body, null); // no details.body -> never expandable
 });
 
+test("buildCommitRows does not convert every commit's time to the zone's calendar day", () => {
+  // 300 commits, 30 s apart, crossing local midnight (16:00 UTC) halfway.
+  const midnight = Date.parse("2026-06-09T16:00:00Z");
+  const commits = Array.from({ length: 300 }, (_, i) =>
+    activity({ external_id: `c${i}`, kind: "commit", occurred_at: new Date(midnight + (149 - i) * 30_000).toISOString(), details: { sha: "a".repeat(16) } }));
+  const original = Intl.DateTimeFormat.prototype.formatToParts;
+  let conversions = 0;
+  Intl.DateTimeFormat.prototype.formatToParts = function (...args) {
+    conversions += 1;
+    return original.apply(this, args);
+  };
+  try {
+    const { rows } = buildCommitRows({ commits, rowBodyHeight: 70, expandedBodyId: null, measuredBodyHeights: new Map(), timezone: "Asia/Taipei" });
+    assert.deepEqual(rows.filter((row) => row.showDate).map((row) => row.index), [150], "one separator, at local midnight");
+  } finally {
+    Intl.DateTimeFormat.prototype.formatToParts = original;
+  }
+  assert.ok(conversions <= 30, `${conversions} conversions for 300 commits`);
+});
+
+test("commitBranches reads a commit's details only once", () => {
+  let reads = 0;
+  const details = { get branch() { reads += 1; return "refs/heads/main"; } };
+  const commit = activity({ kind: "commit", details });
+  assert.deepEqual(commitBranches(commit), ["main"]);
+  const first = reads;
+  assert.deepEqual(commitBranches(commit), ["main"]);
+  assert.equal(reads, first);
+});
+
 test("commitVirtualRange returns the visible slice plus overscan over variable-height rows", () => {
   const dummy = activity({ id: "x", external_id: "x", kind: "commit", details: { sha: "a".repeat(16) } });
   const rows = Array.from({ length: 30 }, (_, i) => ({
