@@ -409,7 +409,9 @@ function repoSort(a: { source_id: string; project_path: string | null }, b: { so
   return a.source_id.localeCompare(b.source_id) || (a.project_path ?? "").localeCompare(b.project_path ?? "");
 }
 
-function rangeMs(range: TimeRangeDTO): { fromMs: number; toMs: number } {
+interface RangeMs { fromMs: number; toMs: number }
+
+function rangeMs(range: TimeRangeDTO): RangeMs {
   return { fromMs: Date.parse(range.from), toMs: Date.parse(range.to) };
 }
 
@@ -494,9 +496,8 @@ function bucketRanges(range: TimeRangeDTO, bucket: RepoMetricBucket, tz: string)
   return buckets;
 }
 
-function valueInRange(value: string | null | undefined, range: TimeRangeDTO): boolean {
+function valueInRange(value: string | null | undefined, { fromMs, toMs }: RangeMs): boolean {
   const valueMs = timestampMs(value);
-  const { fromMs, toMs } = rangeMs(range);
   return valueMs !== null && Number.isFinite(fromMs) && Number.isFinite(toMs) && valueMs >= fromMs && valueMs <= toMs;
 }
 
@@ -795,7 +796,7 @@ function edgeEndpointItems(edge: EdgeDTO, byId: Map<string, ItemDTO>): ItemDTO[]
   return items;
 }
 
-function edgeTouchesRange(edge: EdgeDTO, byId: Map<string, ItemDTO>, range: TimeRangeDTO): boolean {
+function edgeTouchesRange(edge: EdgeDTO, byId: Map<string, ItemDTO>, range: RangeMs): boolean {
   const endpoints = edgeEndpointItems(edge, byId);
   return endpoints.length === 0 || endpoints.some((item) => valueInRange(item.updated_at, range));
 }
@@ -828,12 +829,37 @@ function activityActorProfileUrl(source: ProviderLinkSource | undefined, activit
   return source ? providerObservedProfileUrl(source, activity.details?.actor_profile_url) : null;
 }
 
+interface RepoRows { items: ItemDTO[]; edges: EdgeDTO[]; activities: ActivityDTO[] }
+
+// The rows that can count in each chart bar. Reading every row again for every bar
+// was most of the time a long range took to build (#977).
+function rowsByBar(rows: RepoRows, byId: Map<string, ItemDTO>, bars: RangeMs[]): RepoRows[] {
+  const split = bars.map((): RepoRows => ({ items: [], edges: [], activities: [] }));
+  const barsOf = (values: (string | null | undefined)[]): RepoRows[] => {
+    const found = new Set<RepoRows>();
+    for (const value of values) {
+      const ms = timestampMs(value);
+      const index = ms === null ? -1 : bars.findIndex((bar) => ms >= bar.fromMs && ms <= bar.toMs);
+      if (index >= 0) found.add(split[index]!);
+    }
+    return [...found];
+  };
+  for (const item of rows.items) {
+    for (const bar of barsOf([item.updated_at, item.created_at, item.closed_at, item.merged_at])) bar.items.push(item);
+  }
+  for (const activity of rows.activities) for (const bar of barsOf([activity.occurred_at])) bar.activities.push(activity);
+  for (const edge of rows.edges) {
+    for (const bar of barsOf(edgeEndpointItems(edge, byId).map((item) => item.updated_at))) bar.edges.push(edge);
+  }
+  return split;
+}
+
 function computeRepoMetricStats(
   items: ItemDTO[],
   edges: EdgeDTO[],
   activities: ActivityDTO[],
   byId: Map<string, ItemDTO>,
-  range: TimeRangeDTO,
+  range: RangeMs,
   actors?: Map<string, ActorAccumulator>,
   // activity id -> canonical actor key, persisted at normalization time. Items
   // carry no email, so their key is recomputed here from (source, author).
@@ -973,7 +999,9 @@ function buildRepoMetrics(
     }
   }
 
-  const range: TimeRangeDTO = { from: window.from, to: window.to };
+  const range = rangeMs(window);
+  const bars = bucketRanges(window, window.bucket, timezone);
+  const barsMs = bars.map(rangeMs);
   return [...repoIdentity.entries()]
     // Drop a repo only when a configured set is supplied AND the repo is neither
     // configured nor item-bearing (repoItems holds repos with ≥1 live item).
@@ -988,10 +1016,11 @@ function buildRepoMetrics(
       const source = sourcesById.get(identity.source_id);
       const totals = computeRepoMetricStats(itemsForRepo, edgesForRepo, activitiesForRepo, byId, range, actors, actorKeys, source);
       const actorRows = topActors(excludeBots(applyIdentities(actors, identityMatchers, identity.source_id), actorExcludes), source);
-      const series = bucketRanges(range, window.bucket, timezone).map((bucket) => ({
-        bucket_start: bucket.from,
-        bucket_end: bucket.to,
-        stats: computeRepoMetricStats(itemsForRepo, edgesForRepo, activitiesForRepo, byId, bucket),
+      const barRows = rowsByBar({ items: itemsForRepo, edges: edgesForRepo, activities: activitiesForRepo }, byId, barsMs);
+      const series = barRows.map((rows, index) => ({
+        bucket_start: bars[index]!.from,
+        bucket_end: bars[index]!.to,
+        stats: computeRepoMetricStats(rows.items, rows.edges, rows.activities, byId, barsMs[index]!),
       }));
       // Coverage (observed_since / last_activity_at) is an ALL-TIME bound. On the
       // range path `activitiesForRepo` is range-bounded, so coverage must come

@@ -778,6 +778,39 @@ test("repo-metric sub-day buckets widen with the range: 2 days -> 4h, 3 days -> 
   assert.equal(fourDay.repo_metrics?.[0]?.series.length, 4);
 });
 
+test("a range build parses each row's time a fixed number of times, however many chart bars it has", () => {
+  const source: SourceRow = { source_id: "github:github.com", kind: "github", host: "github.com", display_name: "GitHub", last_success_at: null, last_status: "ok" };
+  const dayMs = 86_400_000;
+  const from = Date.parse("2026-01-01T00:00:00.000Z");
+  const parses = (days: number, rows: number): number => {
+    const at = (i: number) => new Date(from + (i * days * dayMs) / rows).toISOString();
+    const input = {
+      sources: [source],
+      items: Array.from({ length: rows }, (_, i) => itemRow({ item_id: i + 1, external_id: `I${i}`, updated_at: at(i) })),
+      labels: [],
+      edges: [],
+      activities: Array.from({ length: rows }, (_, i) => activityRow({ external_id: `A${i}`, occurred_at: at(i), kind: "commit", action: "committed" })),
+      generatedAt: new Date(from + days * dayMs).toISOString(),
+      range: { from: new Date(from).toISOString(), to: new Date(from + days * dayMs - 1).toISOString() },
+    };
+    const nativeParse = Date.parse;
+    let calls = 0;
+    Date.parse = (value) => { calls += 1; return nativeParse(value); };
+    try {
+      const series = buildRangeContract(input).repo_metrics?.[0]?.series ?? [];
+      assert.equal(series.length, days);
+      assert.deepEqual(series.map((bar) => [bar.stats.commits, bar.stats.items_active]), series.map(() => [rows / days, rows / days]), "every row is in its own bar");
+      return calls;
+    } finally {
+      Date.parse = nativeParse;
+    }
+  };
+  // The difference leaves out the parses that do not depend on the rows.
+  const perRow = (days: number) => (parses(days, 400) - parses(days, 200)) / 200;
+  const [five, ten] = [perRow(5), perRow(10)];
+  assert.ok(Math.abs(ten - five) < 1, `${five} parses per row with 5 bars, ${ten} with 10`);
+});
+
 test("openSqliteStoreReadOnly can read but cannot write or migrate", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sb-range-"));
   const dbPath = join(dir, "store.db");
