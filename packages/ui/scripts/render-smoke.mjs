@@ -160,6 +160,8 @@ const SMOKE_COMMIT_FILE_PATHS = [
   "src/server/commit-files.ts",
   "test/commit-files.test.ts",
 ];
+// The ones whose client ended the request before the answer.
+const rangeStoppedLog = [];
 let rangeFailOnce = false;
 let rangeFails = false;
 let graphNeighborhoodRequestCount = 0;
@@ -897,6 +899,10 @@ async function handleSmokeRequest(req, res) {
       rangeRequestLog.push(req.url || "/api/range");
       const delayMs = rangeResponseDelayMs;
       if (delayMs > 0) await sleep(delayMs);
+      if (res.destroyed) {
+        rangeStoppedLog.push(req.url);
+        return;
+      }
       if (rangeFailOnce || rangeFails) {
         rangeFailOnce = false;
         res.writeHead(500, JSON_HEADERS).end(JSON.stringify({ error: "smoke_range_failed" }));
@@ -1816,6 +1822,7 @@ try {
   // `generated_at` as soon as the first answer arrives, which would ask again.
   await send("Runtime.evaluate", { expression: "localStorage.setItem('symphony-board:default-tab','live')" });
   const sharedRangeLoads = [];
+  const stoppedOldRanges = [];
   for (const itemsFirst of [true, false]) {
     // Another end date per round, so the cached answer of the last round is not shown.
     const range = `from=2026-06-01&to=2026-06-${itemsFirst ? "10" : "09"}`;
@@ -1828,6 +1835,8 @@ try {
     await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/?shared-range=${itemsFirst}` });
     await nextRequest(urlsBefore);
     urlsBefore = rangeRequestLog.length;
+    const oldRangeUrl = rangeRequestLog.at(-1);
+    const stoppedBefore = rangeStoppedLog.length;
     await openPage("live");
     await nextRequest(urlsBefore);
     rangeResponseDelayMs = 0;
@@ -1836,6 +1845,8 @@ try {
     if (!itemsFirst) await sleep(4500);
     await openPage("items");
     await waitHtml("document.querySelector('.items-page .item-row')");
+    const stopped = rangeStoppedLog.slice(stoppedBefore);
+    stoppedOldRanges.push(stopped.includes(oldRangeUrl) && !stopped.some((url) => url.includes(range)));
     sharedRangeLoads.push(rangeRequestLog.slice(urlsBefore).map((url) => (url.includes("view=commits") ? "commits" : "complete")));
   }
   // Back to the Live landing the rest of the run expects.
@@ -3936,6 +3947,15 @@ try {
   const connectionGroupAfterConnect = (await send("Runtime.evaluate", {
     expression: "document.querySelector('.settings-server').closest('details').open", returnByValue: true,
   })).result.value;
+  // Connect drops the loaded data, so it must load again even for the same server.
+  // The dates are in the route, see the #977 check above.
+  await send("Runtime.evaluate", { expression: "location.hash = '#/settings?from=2026-06-01&to=2026-06-10'" });
+  await sleep(1000);
+  const rangeUrlsBeforeReconnect = rangeRequestLog.length;
+  await send("Runtime.evaluate", { expression: "document.querySelector('.server-form').requestSubmit()" });
+  await sleep(1000);
+  const reconnectRequests = rangeRequestLog.length - rangeUrlsBeforeReconnect;
+  await send("Runtime.evaluate", { expression: "location.hash = '#/settings'" });
   await send("Runtime.evaluate", { expression: "document.querySelector('.server-form .link-btn').click()" });
   await waitValue("document.querySelectorAll('.settings-live-status-list li').length > 0 ? true : null");
   const colorModeBefore = (await send("Runtime.evaluate", {
@@ -9257,6 +9277,8 @@ try {
     [backToCommitsUrls.length === 0, `range view: returning to Commits keeps the complete env without a new request (${JSON.stringify(backToCommitsUrls)})`],
     [Object.values(failedCompletePages).every((view) => view.retry === "Retry now" && view.tabs > 1 && view.page === false && view.counts === false && !view.headline.includes("cached data")), `range view: a failed complete request shows the error and Retry instead of slim counts (${JSON.stringify(failedCompletePages)})`],
     [sharedRangeLoads.every((views) => JSON.stringify(views) === '["complete","commits"]'), `range view: Items uses the complete request that the Live landing started (${JSON.stringify(sharedRangeLoads)})`],
+    [reconnectRequests === 1, `settings: Connect to the same server loads the data again (${reconnectRequests} requests)`],
+    [stoppedOldRanges.length === 2 && stoppedOldRanges.every(Boolean), `range view: choosing another range ends the request for the old one, and none for the new one (${JSON.stringify(stoppedOldRanges)})`],
     [commitsAfterFailure > 0, `range view: Commits keeps its rows after a failed complete request (${commitsAfterFailure})`],
     [retriedItems === slimItemsRows, `range view: Retry loads the complete range and opens Items (${retriedItems} of ${slimItemsRows} rows)`],
     ...commitsLinkDecoration.map((result, index) => {

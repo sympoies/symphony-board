@@ -12,7 +12,7 @@ import { EntityLink } from "./ExternalLink.tsx";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ContractEnvelope } from "@symphony-board/contract";
-import type { ContractLoadMetadata } from "../contract.ts";
+import type { ContractLoadMetadata, ContractLoadPhases } from "../contract.ts";
 import { resolveEndpoint } from "../contract.ts";
 import {
   contractSectionSizes,
@@ -225,6 +225,10 @@ function formatLoadDuration(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
+function loadPhasesLabel({ waitMs, receiveMs, parseMs }: ContractLoadPhases): string {
+  return `waiting ${formatLoadDuration(waitMs)}, receiving ${formatLoadDuration(receiveMs)}, parsing ${formatLoadDuration(parseMs)}`;
+}
+
 function sourceLabel(meta: ContractLoadMetadata | null): string {
   if (!meta) return "unknown";
   return meta.source === "file" ? `file: ${meta.url}` : meta.url;
@@ -324,7 +328,15 @@ function ContractDetail({ env, contractMeta }: { env: ContractEnvelope; contract
     },
     { label: "transfer total", value: transferTotal(contractMeta) },
     { label: "compression", value: compressionRatio(contractMeta) },
-    { label: "load time", value: contractMeta ? formatLoadDuration(contractMeta.durationMs) : "unknown" },
+    {
+      label: "load time",
+      value: (
+        <>
+          {contractMeta ? formatLoadDuration(contractMeta.durationMs) : "unknown"}
+          {contractMeta?.phases ? <InlineNote>{loadPhasesLabel(contractMeta.phases)}</InlineNote> : null}
+        </>
+      ),
+    },
     {
       label: "source url",
       value: (

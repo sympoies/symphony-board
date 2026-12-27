@@ -56,7 +56,9 @@ function parseJsonPayload(text: string): unknown {
   return typeof body === "string" ? JSON.parse(body) : body;
 }
 
-async function readContractPayload(res: Response): Promise<{ body: unknown; bytes: number }> {
+const monotonicMs = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
+
+async function readContractPayload(res: Response): Promise<{ body: unknown; bytes: number; receivedAt: number }> {
   // Count and decode the body as it arrives. Decoding a 45 MB range in one step,
   // and encoding it again to count its bytes, blocked the main thread for longer
   // than parsing it did (#951).
@@ -69,11 +71,13 @@ async function readContractPayload(res: Response): Promise<{ body: unknown; byte
       bytes += part.value.byteLength;
       text += decoder.decode(part.value, { stream: true });
     }
-    return { body: parseJsonPayload(text + decoder.decode()), bytes };
+    text += decoder.decode();
+    const receivedAt = monotonicMs();
+    return { body: parseJsonPayload(text), bytes, receivedAt };
   }
   const body = await readJson(res);
   const text = typeof body === "string" ? body : JSON.stringify(body);
-  return { body, bytes: utf8ByteLength(text) };
+  return { body, bytes: utf8ByteLength(text), receivedAt: monotonicMs() };
 }
 
 function headerValue(res: Response, name: string): string | null {
@@ -277,6 +281,15 @@ export interface ContractLoadMetadata {
   encodedBytesSource: EncodedBytesSource | null;
   loadedAt: string;
   durationMs: number;
+  // Where the time of the last attempt went: until the response headers, until the
+  // whole body was received and decompressed, and in JSON.parse. Null for a file.
+  phases: ContractLoadPhases | null;
+}
+
+export interface ContractLoadPhases {
+  waitMs: number;
+  receiveMs: number;
+  parseMs: number;
 }
 
 export interface LoadedContract {
@@ -368,6 +381,7 @@ export interface ContractLoadOptions {
   requestTimeoutMs?: number; // per-attempt overall ceiling (browser + desktop)
   connectTimeoutMs?: number; // per-attempt connect bound (desktop only)
   sleep?: (ms: number) => Promise<void>; // injectable for tests
+  signal?: AbortSignal; // ends the load, without a retry
 }
 
 interface TaggedError extends Error {
@@ -455,8 +469,25 @@ function createAttemptTimeoutSignal(ms: number): AbortSignal {
   return controller.signal;
 }
 
-async function loadContractAttempt(target: string, requestTimeoutMs: number, connectTimeoutMs: number): Promise<{ env: ContractEnvelope } & Pick<ContractLoadMetadata, "bytes" | "encodedBytes" | "transferBytes" | "contentEncoding" | "encodedBytesSource">> {
-  const signal = createAttemptTimeoutSignal(requestTimeoutMs);
+// Aborts as soon as one of the signals does (AbortSignal.any is missing in some
+// older WebViews).
+function anySignal(signals: AbortSignal[]): AbortSignal {
+  const controller = new AbortController();
+  const abort = () => {
+    controller.abort();
+    for (const source of signals) source.removeEventListener("abort", abort);
+  };
+  for (const source of signals) {
+    if (source.aborted) { abort(); break; }
+    source.addEventListener("abort", abort, { once: true });
+  }
+  return controller.signal;
+}
+
+async function loadContractAttempt(target: string, requestTimeoutMs: number, connectTimeoutMs: number, callerSignal?: AbortSignal): Promise<{ env: ContractEnvelope } & Pick<ContractLoadMetadata, "phases" | "bytes" | "encodedBytes" | "transferBytes" | "contentEncoding" | "encodedBytesSource">> {
+  const timeoutSignal = createAttemptTimeoutSignal(requestTimeoutMs);
+  const signal = callerSignal ? anySignal([timeoutSignal, callerSignal]) : timeoutSignal;
+  const startedAt = monotonicMs();
   let res: Response;
   try {
     res = await appFetch(target, {
@@ -481,9 +512,12 @@ async function loadContractAttempt(target: string, requestTimeoutMs: number, con
   // fires (or the connection drops) mid-body, so readJson rejects. That interrupted
   // body read is transient — retry it like a thrown fetch — but a SyntaxError on a
   // fully-received body is a definitive content error, surfaced without retrying.
-  let payload: { body: unknown; bytes: number };
+  const respondedAt = monotonicMs();
+  let payload: Awaited<ReturnType<typeof readContractPayload>>;
+  let parsedAt: number;
   try {
     payload = await readContractPayload(res);
+    parsedAt = monotonicMs();
   } catch (err) {
     const tagged = (err instanceof Error ? err : new Error(String(err))) as TaggedError;
     tagged.transient = signal.aborted || !(err instanceof SyntaxError);
@@ -501,7 +535,12 @@ async function loadContractAttempt(target: string, requestTimeoutMs: number, con
   }
   // A well-formed but non-contract body is definitive: asContractEnvelope throws a
   // plain (untagged) error, so it surfaces immediately without spinning.
-  return { env: asContractEnvelope(payload.body), bytes: payload.bytes, ...transferMetadata };
+  const phases = {
+    waitMs: Math.round(respondedAt - startedAt),
+    receiveMs: Math.round(payload.receivedAt - respondedAt),
+    parseMs: Math.round(parsedAt - payload.receivedAt),
+  };
+  return { env: asContractEnvelope(payload.body), bytes: payload.bytes, phases, ...transferMetadata };
 }
 
 // Fetch the contract emitted alongside the app (the loop daemon writes
@@ -525,7 +564,7 @@ export async function fetchContractWithMetadata(
   const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
   for (let attempt = 0; ; attempt++) {
     try {
-      const loaded = await loadContractAttempt(target, requestTimeoutMs, connectTimeoutMs);
+      const loaded = await loadContractAttempt(target, requestTimeoutMs, connectTimeoutMs, opts.signal);
       const finishedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
       return {
         env: loaded.env,
@@ -539,10 +578,11 @@ export async function fetchContractWithMetadata(
           encodedBytesSource: loaded.encodedBytesSource,
           loadedAt: new Date().toISOString(),
           durationMs: Math.max(0, Math.round(finishedAt - startedAt)),
+          phases: loaded.phases,
         },
       };
     } catch (err) {
-      if (attempt >= retries || !isTransient(err)) throw err;
+      if (attempt >= retries || !isTransient(err) || opts.signal?.aborted) throw err;
       await sleep(Math.min(baseDelay * 2 ** attempt, CONTRACT_RETRY_MAX_DELAY_MS));
     }
   }
@@ -570,6 +610,7 @@ export function parseContractWithMetadata(text: string, url = "uploaded contract
       encodedBytesSource: null,
       loadedAt: new Date().toISOString(),
       durationMs,
+      phases: null,
     },
   };
 }
@@ -1062,17 +1103,7 @@ async function fetchLiveSnapshotAttempt(
   callerSignal?: AbortSignal,
 ): Promise<{ snapshot: LiveSnapshot | null; transient: boolean }> {
   const timeoutSignal = createAttemptTimeoutSignal(requestTimeoutMs);
-  const controller = new AbortController();
-  const signals = callerSignal ? [timeoutSignal, callerSignal] : [timeoutSignal];
-  const abort = () => {
-    controller.abort();
-    for (const source of signals) source.removeEventListener("abort", abort);
-  };
-  for (const source of signals) {
-    if (source.aborted) { abort(); break; }
-    source.addEventListener("abort", abort, { once: true });
-  }
-  const signal = controller.signal;
+  const signal = callerSignal ? anySignal([timeoutSignal, callerSignal]) : timeoutSignal;
   let res: Response;
   try {
     res = await appFetch(target, { cache: "no-store", signal, connectTimeout: connectTimeoutMs });
