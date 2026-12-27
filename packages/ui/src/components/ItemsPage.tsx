@@ -3,7 +3,7 @@ import { ExternalLink } from "./ExternalLink.tsx";
 import { DetailNav } from "./DetailNav.tsx";
 import { useDetailSwipe } from "../useDetailSwipe.ts";
 import { detailNavigation } from "../detail-navigation.ts";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, type RefObject, type TouchEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, type RefObject, type TouchEvent } from "react";
 import type { ItemDTO } from "@symphony-board/contract";
 import { Badge } from "./Badge.tsx";
 import { ItemMetricStrip } from "./ItemMetricStrip.tsx";
@@ -277,6 +277,179 @@ function useKeepReadingPosition({ listRef, items, sort, rows, scrollTop, pageScr
   });
 }
 
+// Memoized: scrolling renders the list on every scroll event, and drawing the cards
+// already there again is what makes a fast fling outrun the list.
+const ItemRow = memo(function ItemRow({ item, position, count, selected, accentColor, sourceKind, related, lens, isDetailOverlay, onSelect }: {
+  item: ItemDTO;
+  position: number;
+  count: number;
+  selected: boolean;
+  accentColor: string | null;
+  sourceKind: string | undefined;
+  related: RelationCount | null;
+  lens?: ItemRouteFields;
+  isDetailOverlay: boolean;
+  onSelect: (item: ItemDTO) => void;
+}) {
+  const threadLabel = reviewThreadsLabel(item.review_threads);
+  const labels = item.labels.slice(0, 4);
+  const hiddenLabelCount = item.labels.length - labels.length;
+  const hasMetrics = itemMetricEntries(item, related).length > 0;
+  const hasActivityMeta = Boolean(item.author || hasMetrics);
+  const hasTimes = Boolean(item.updated_at || item.created_at);
+  const hasSignals = Boolean(item.review_state || item.ci_state || item.merge_state || threadLabel);
+  const selectFromKey = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    onSelect(item);
+  };
+  return (
+    <article
+      className={`item-row${accentColor ? " item-row-accent" : ""}${selected ? " item-row-selected" : ""}`}
+      role="listitem"
+      aria-posinset={position}
+      aria-setsize={count}
+      data-item-id={item.id}
+      tabIndex={0}
+      aria-current={selected ? "true" : undefined}
+      onClick={() => onSelect(item)}
+      onKeyDown={selectFromKey}
+      style={accentColor ? ({ "--repo-color": accentColor } as CSSProperties) : undefined}
+    >
+      <div className="item-row-kind" title={itemKindLabel(item.kind)}>
+        <ItemKindIcon kind={item.kind} />
+      </div>
+      <div className="item-row-main">
+        <div className="item-row-head">
+          <Badge text={item.state} kind={item.state} />
+          {item.is_draft ? <Badge text="draft" kind="draft" /> : null}
+          {related && related.total > 0 ? (
+            <a className="item-row-graph" href={graphFocusHref(item, lens)} title="Focus this item in Graph" aria-label="Focus in Graph" onClick={stopRowSelection}>
+              <GraphIcon />
+            </a>
+          ) : null}
+          <span className="item-row-title-break" aria-hidden="true" />
+          {isDetailOverlay ? (
+            <>
+              <button type="button" className="item-row-title item-row-title-select" onClick={event => { event.stopPropagation(); onSelect(item); }}>
+                {item.title ?? "(untitled)"}
+              </button>
+              {item.url ? <ExternalLink className="item-row-provider" href={item.url} aria-label={`Open ${item.title ?? "item"} on provider`}>↗</ExternalLink> : null}
+            </>
+          ) : item.url ? (
+            <ExternalLink className="item-row-title" href={item.url} target="_blank" rel="noopener noreferrer">
+              {item.title ?? "(untitled)"}
+            </ExternalLink>
+          ) : (
+            <span className="item-row-title item-row-title-text">{item.title ?? "(untitled)"}</span>
+          )}
+        </div>
+        <div className="item-row-meta">
+          <SourceRepo sourceId={item.source_id} kind={sourceKind} repo={item.project_path} />
+          {item.iid != null ? <EntityLink sourceId={item.source_id} entity={{ kind: item.kind === "issue" ? "issue" : "change_request", url: item.url, projectPath: item.project_path, iid: item.iid }}>#{item.iid}</EntityLink> : null}
+        </div>
+        {hasActivityMeta ? (
+          <div className="item-row-meta item-row-activity">
+            {item.author ? <ActorLink sourceId={item.source_id} name={item.author} username>@{item.author}</ActorLink> : null}
+            <ItemMetricStrip item={item} related={related} />
+          </div>
+        ) : null}
+        {hasTimes ? (
+          <div className="item-row-times muted">
+            {item.updated_at ? <time title={item.updated_at}>updated {relativeTime(item.updated_at)}</time> : null}
+            {item.created_at && item.updated_at ? <span className="sep">·</span> : null}
+            {item.created_at ? <time title={item.created_at}>created {relativeTime(item.created_at)}</time> : null}
+          </div>
+        ) : null}
+        {hasSignals ? (
+          <div className="item-row-signals">
+            {item.review_state ? <Badge text={`review: ${item.review_state}`} kind={`review-${item.review_state}`} /> : null}
+            {item.ci_state ? <Badge text={`ci: ${item.ci_state}`} kind={`ci-${item.ci_state}`} /> : null}
+            {item.merge_state ? <Badge text={`merge: ${item.merge_state}`} kind={`merge-${item.merge_state}`} /> : null}
+            {threadLabel ? <Badge text={`threads: ${threadLabel}`} kind={item.review_threads!.open > 0 ? "status-error" : "status-ok"} /> : null}
+          </div>
+        ) : null}
+        {(labels.length > 0 || hiddenLabelCount > 0) ? (
+          <div className="item-row-labels">
+            {labels.map((label) => (
+              <LabelChip key={label.name} label={label} sourceId={item.source_id} projectPath={item.project_path} />
+            ))}
+            {hiddenLabelCount > 0 ? <span className="item-row-chip">+{hiddenLabelCount} labels</span> : null}
+          </div>
+        ) : null}
+      </div>
+    </article>
+  );
+});
+
+// Owns the scroll position, so a scroll does not render the page's detail pane.
+function ItemsList({ items, selectedId, sort, sourceKind, colorOf, relationCounts, lens, isDetailOverlay, onSelect }: {
+  items: ItemDTO[];
+  selectedId: string | null;
+  sort: ItemSort;
+  sourceKind: ReadonlyMap<string, string>;
+  colorOf: ColorOf;
+  relationCounts: ReadonlyMap<string, RelationCount>;
+  lens?: ItemRouteFields;
+  isDetailOverlay: boolean;
+  onSelect: (item: ItemDTO) => void;
+}) {
+  // Only the cards near the viewport are rendered. Below the split breakpoint the
+  // stylesheet drops the list's own scroller and the page scrolls instead. A
+  // refresh or a filter change keeps the reader's position.
+  const { listRef, scrollTop, viewportHeight, handleScroll, scrollListBy } = useListViewport<HTMLDivElement>({
+    defaultViewportPx: COMMIT_DEFAULT_VIEWPORT_PX,
+    resetKey: null,
+    pageScroll: isDetailOverlay,
+  });
+  const { measuredHeights, observeRows } = useItemRowHeights(listRef);
+  const layout = useMemo(() => buildItemRows(items, measuredHeights), [items, measuredHeights]);
+  const virtual = useMemo(
+    () => commitVirtualRange({ ...layout, scrollTop, viewportHeight }),
+    [layout, scrollTop, viewportHeight],
+  );
+  const visibleItems = useMemo(() => items.slice(virtual.start, virtual.end), [items, virtual.start, virtual.end]);
+  useLayoutEffect(observeRows, [observeRows, visibleItems]);
+  useKeepReadingPosition({ listRef, items, sort, rows: layout.rows, scrollTop, pageScroll: isDetailOverlay, scrollListBy });
+  const heightBefore = layout.rows[virtual.start]?.offset ?? 0;
+  const heightAfter = layout.totalHeightPx - (layout.rows[virtual.end]?.offset ?? layout.totalHeightPx);
+  const scrollbarPx = useScrollbarGutter(listRef, []);
+  return (
+    <div
+      ref={listRef}
+      className="items-list"
+      role="list"
+      aria-label="Items"
+      onScroll={handleScroll}
+      // See --list-scrollbar in styles.css: without it the detail pane
+      // beside this list sits 29px away while the rest of the page uses 12.
+      style={{ "--list-scrollbar": `${scrollbarPx}px` } as CSSProperties}
+    >
+      {/* The spacers stand in for the cards that are not rendered. The rows
+          stay in normal flow so the browser's scroll anchoring holds the
+          reader's place when a card turns out taller than its estimate. */}
+      {heightBefore > 0 ? <div className="items-list-spacer" aria-hidden="true" style={{ height: heightBefore - ITEM_ROW_GAP_PX }} /> : null}
+      {visibleItems.map((item, visibleIndex) => (
+        <ItemRow
+          key={item.id}
+          item={item}
+          position={virtual.start + visibleIndex + 1}
+          count={items.length}
+          selected={item.id === selectedId}
+          accentColor={colorOf(item.source_id, item.project_path)}
+          sourceKind={sourceKind.get(item.source_id)}
+          related={relationCounts.get(item.id) ?? null}
+          lens={lens}
+          isDetailOverlay={isDetailOverlay}
+          onSelect={onSelect}
+        />
+      ))}
+      {heightAfter > 0 ? <div className="items-list-spacer" aria-hidden="true" style={{ height: heightAfter - ITEM_ROW_GAP_PX }} /> : null}
+    </div>
+  );
+}
+
 export function ItemsPage({
   items,
   windowTotal,
@@ -326,29 +499,6 @@ export function ItemsPage({
   }, [items, selectedItem]);
   const detailScrollRef = useDetailScrollReset<HTMLElement>(selectedItem?.id ?? null);
   const detailNav = useMemo(() => detailNavigation(items, selectedIndex), [items, selectedIndex]);
-  // Only the cards near the viewport are rendered. Below the split breakpoint the
-  // stylesheet drops the list's own scroller and the page scrolls instead. The
-  // reset key is only the list's presence: a refresh or a filter change keeps the
-  // reader's position.
-  const { listRef: itemsListRef, scrollTop, viewportHeight, handleScroll, scrollListBy } = useListViewport<HTMLDivElement>({
-    defaultViewportPx: COMMIT_DEFAULT_VIEWPORT_PX,
-    resetKey: items.length === 0,
-    pageScroll: isDetailOverlay,
-  });
-  const { measuredHeights, observeRows } = useItemRowHeights(itemsListRef);
-  const layout = useMemo(() => buildItemRows(items, measuredHeights), [items, measuredHeights]);
-  const virtual = useMemo(
-    () => commitVirtualRange({ ...layout, scrollTop, viewportHeight }),
-    [layout, scrollTop, viewportHeight],
-  );
-  const visibleItems = useMemo(() => items.slice(virtual.start, virtual.end), [items, virtual.start, virtual.end]);
-  useLayoutEffect(observeRows, [observeRows, visibleItems]);
-  useKeepReadingPosition({ listRef: itemsListRef, items, sort, rows: layout.rows, scrollTop, pageScroll: isDetailOverlay, scrollListBy });
-  const heightBefore = layout.rows[virtual.start]?.offset ?? 0;
-  const heightAfter = layout.totalHeightPx - (layout.rows[virtual.end]?.offset ?? layout.totalHeightPx);
-  // An empty result renders the empty state instead of the list, so the element
-  // this measures mounts late.
-  const scrollbarPx = useScrollbarGutter(itemsListRef, [items.length === 0]);
   const { paneRef: splitPaneRef, paneHeightStyle } = useContentPaneHeight<HTMLDivElement>([
     items.length,
     selectedItem?.id ?? null,
@@ -379,13 +529,6 @@ export function ItemsPage({
     if (!target) return;
     selectItem(target, move);
   }, [detailNav.next, detailNav.previous, selectItem]);
-
-  const selectItemFromKey = (event: KeyboardEvent<HTMLElement>, item: ItemDTO) => {
-    if (event.target !== event.currentTarget) return;
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    selectItem(item);
-  };
 
   const closeDetail = () => {
     if (detailRouteOpen) onCloseDetailRoute();
@@ -425,112 +568,17 @@ export function ItemsPage({
         emptyState ?? <p className="empty">No items.</p>
       ) : (
         <div className="items-split" ref={splitPaneRef} data-detail-open={detailOpen ? "true" : "false"} style={paneHeightStyle}>
-          <div
-            ref={itemsListRef}
-            className="items-list"
-            role="list"
-            aria-label="Items"
-            onScroll={handleScroll}
-            // See --list-scrollbar in styles.css: without it the detail pane
-            // beside this list sits 29px away while the rest of the page uses 12.
-            style={{ "--list-scrollbar": `${scrollbarPx}px` } as CSSProperties}
-          >
-            {/* The spacers stand in for the cards that are not rendered. The rows
-                stay in normal flow so the browser's scroll anchoring holds the
-                reader's place when a card turns out taller than its estimate. */}
-            {heightBefore > 0 ? <div className="items-list-spacer" aria-hidden="true" style={{ height: heightBefore - ITEM_ROW_GAP_PX }} /> : null}
-            {visibleItems.map((item, visibleIndex) => {
-              const accentColor = colorOf(item.source_id, item.project_path);
-              const related = relationCounts.get(item.id) ?? null;
-              const threadLabel = reviewThreadsLabel(item.review_threads);
-              const labels = item.labels.slice(0, 4);
-              const hiddenLabelCount = item.labels.length - labels.length;
-              const selected = selectedItem?.id === item.id;
-              const hasMetrics = itemMetricEntries(item, related).length > 0;
-              const hasActivityMeta = Boolean(item.author || hasMetrics);
-              const hasTimes = Boolean(item.updated_at || item.created_at);
-              const hasSignals = Boolean(item.review_state || item.ci_state || item.merge_state || threadLabel);
-              return (
-                <article
-                  key={item.id}
-                  className={`item-row${accentColor ? " item-row-accent" : ""}${selected ? " item-row-selected" : ""}`}
-                  role="listitem"
-                  aria-posinset={virtual.start + visibleIndex + 1}
-                  aria-setsize={items.length}
-                  data-item-id={item.id}
-                  tabIndex={0}
-                  aria-current={selected ? "true" : undefined}
-                  onClick={() => selectItem(item)}
-                  onKeyDown={(event) => selectItemFromKey(event, item)}
-                  style={accentColor ? ({ "--repo-color": accentColor } as CSSProperties) : undefined}
-                >
-                  <div className="item-row-kind" title={itemKindLabel(item.kind)}>
-                    <ItemKindIcon kind={item.kind} />
-                  </div>
-                  <div className="item-row-main">
-                    <div className="item-row-head">
-                      <Badge text={item.state} kind={item.state} />
-                      {item.is_draft ? <Badge text="draft" kind="draft" /> : null}
-                      {related && related.total > 0 ? (
-                        <a className="item-row-graph" href={graphFocusHref(item, lens)} title="Focus this item in Graph" aria-label="Focus in Graph" onClick={stopRowSelection}>
-                          <GraphIcon />
-                        </a>
-                      ) : null}
-                      <span className="item-row-title-break" aria-hidden="true" />
-                      {isDetailOverlay ? (
-                        <>
-                          <button type="button" className="item-row-title item-row-title-select" onClick={event => { event.stopPropagation(); selectItem(item); }}>
-                            {item.title ?? "(untitled)"}
-                          </button>
-                          {item.url ? <ExternalLink className="item-row-provider" href={item.url} aria-label={`Open ${item.title ?? "item"} on provider`}>↗</ExternalLink> : null}
-                        </>
-                      ) : item.url ? (
-                        <ExternalLink className="item-row-title" href={item.url} target="_blank" rel="noopener noreferrer">
-                          {item.title ?? "(untitled)"}
-                        </ExternalLink>
-                      ) : (
-                        <span className="item-row-title item-row-title-text">{item.title ?? "(untitled)"}</span>
-                      )}
-                    </div>
-                    <div className="item-row-meta">
-                      <SourceRepo sourceId={item.source_id} kind={sourceKind.get(item.source_id)} repo={item.project_path} />
-                      {item.iid != null ? <EntityLink sourceId={item.source_id} entity={{ kind: item.kind === "issue" ? "issue" : "change_request", url: item.url, projectPath: item.project_path, iid: item.iid }}>#{item.iid}</EntityLink> : null}
-                    </div>
-                    {hasActivityMeta ? (
-                      <div className="item-row-meta item-row-activity">
-                        {item.author ? <ActorLink sourceId={item.source_id} name={item.author} username>@{item.author}</ActorLink> : null}
-                        <ItemMetricStrip item={item} related={related} />
-                      </div>
-                    ) : null}
-                    {hasTimes ? (
-                      <div className="item-row-times muted">
-                        {item.updated_at ? <time title={item.updated_at}>updated {relativeTime(item.updated_at)}</time> : null}
-                        {item.created_at && item.updated_at ? <span className="sep">·</span> : null}
-                        {item.created_at ? <time title={item.created_at}>created {relativeTime(item.created_at)}</time> : null}
-                      </div>
-                    ) : null}
-                    {hasSignals ? (
-                      <div className="item-row-signals">
-                        {item.review_state ? <Badge text={`review: ${item.review_state}`} kind={`review-${item.review_state}`} /> : null}
-                        {item.ci_state ? <Badge text={`ci: ${item.ci_state}`} kind={`ci-${item.ci_state}`} /> : null}
-                        {item.merge_state ? <Badge text={`merge: ${item.merge_state}`} kind={`merge-${item.merge_state}`} /> : null}
-                        {threadLabel ? <Badge text={`threads: ${threadLabel}`} kind={item.review_threads!.open > 0 ? "status-error" : "status-ok"} /> : null}
-                      </div>
-                    ) : null}
-                    {(labels.length > 0 || hiddenLabelCount > 0) ? (
-                      <div className="item-row-labels">
-                        {labels.map((label) => (
-                          <LabelChip key={label.name} label={label} sourceId={item.source_id} projectPath={item.project_path} />
-                        ))}
-                        {hiddenLabelCount > 0 ? <span className="item-row-chip">+{hiddenLabelCount} labels</span> : null}
-                      </div>
-                    ) : null}
-                  </div>
-                </article>
-              );
-            })}
-            {heightAfter > 0 ? <div className="items-list-spacer" aria-hidden="true" style={{ height: heightAfter - ITEM_ROW_GAP_PX }} /> : null}
-          </div>
+          <ItemsList
+            items={items}
+            selectedId={selectedItem?.id ?? null}
+            sort={sort}
+            sourceKind={sourceKind}
+            colorOf={colorOf}
+            relationCounts={relationCounts}
+            lens={lens}
+            isDetailOverlay={isDetailOverlay}
+            onSelect={selectItem}
+          />
           {selectedItem ? (
             <ItemDetail
               item={selectedItem}

@@ -177,6 +177,49 @@ try {
     }
     assert.deepEqual(walked, all, `${name}: scrolling shows every item once, in order`);
 
+    // Every card builds its links with `new URL`, so the calls count drawn cards.
+    // Drawing the old ones again on each scroll event leaves a fast fling empty.
+    await scrollTo(10000);
+    const redrawn = await evaluate(`(async () => {
+      const NativeURL = window.URL;
+      let calls = 0;
+      window.URL = class extends NativeURL { constructor(...args) { super(...args); calls += 1; } };
+      const drawn = () => [...document.querySelectorAll('.item-row')].map(row => row.dataset.itemId).join();
+      const before = drawn();
+      let steps = 0;
+      for (; steps < 5; steps++) await scrollItemsTo(scroller().scrollTop + 2);
+      window.URL = NativeURL;
+      return { calls, sameCards: drawn() === before };
+    })()`);
+    assert.deepEqual(redrawn, { calls: 0, sameCards: true }, `${name}: a scroll without new cards draws no card again`);
+
+    // A fast fling can show an area before its cards are drawn. Read it in the same
+    // task as the scroll, in both directions: card outlines must fill it.
+    const bare = await evaluate(`(async () => {
+      const uncovered = () => {
+        const page = scroller() === document.scrollingElement;
+        const box = page ? { top: 0, bottom: innerHeight } : list().getBoundingClientRect();
+        let edge = box.top;
+        for (const el of list().children) {
+          const r = el.getBoundingClientRect();
+          if (r.bottom <= edge || r.top >= box.bottom) continue;
+          if (r.top - edge > 12) return r.top - edge;
+          if (!el.matches('.item-row') && getComputedStyle(el).backgroundImage === 'none') return Math.min(r.bottom, box.bottom) - Math.max(r.top, edge);
+          edge = r.bottom;
+        }
+        return Math.max(0, box.bottom - edge);
+      };
+      const list = () => document.querySelector('.items-list');
+      const sizes = [];
+      for (const top of [30000, 10000]) {
+        scroller().scrollTop = top;
+        sizes.push(uncovered());
+        await scrollItemsTo(top);
+      }
+      return sizes;
+    })()`);
+    assert.ok(bare.every(px => px <= 12), `${name}: undrawn cards show as outlines during a fling (${bare}px bare)`);
+
     // A jump lands on cards that were measured or estimated; either way the
     // viewport is full and stays put through a selection and a data refresh.
     await scrollTo(20000);
