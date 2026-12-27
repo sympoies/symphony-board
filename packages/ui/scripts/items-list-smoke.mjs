@@ -22,15 +22,19 @@ const sample = fixture.items[0];
 const titleOf = i => `item ${String(i).padStart(3, "0")}`;
 // Newest first, matching the page's default sort. Titles and labels vary so the
 // cards wrap to different heights.
-fixture.items = Array.from({ length: COUNT }, (_, i) => {
+const itemAt = i => {
   const updated = new Date(Date.parse(`${to}T12:00:00Z`) - i * 60_000).toISOString();
   return {
     ...sample, id: `${sample.source_id}|item-${i}`, external_id: `item-${i}`, project_path: "example/widgets",
-    iid: i + 1, url: `https://example.com/items/${i}`, title: `${titleOf(i)}${" with a long title".repeat(i % 7)}`,
+    iid: i + 1, url: `https://example.com/items/${i}`, title: `${titleOf(i)}${" with a long title".repeat(Math.abs(i) % 7)}`,
     state: i % 3 ? "closed" : "open", created_at: `${from}T12:00:00Z`, updated_at: updated, closed_at: null,
-    labels: sample.labels.slice(0, i % 4),
+    labels: sample.labels.slice(0, Math.abs(i) % 4),
   };
-});
+};
+const items = Array.from({ length: COUNT }, (_, i) => itemAt(i));
+// What a sync can bring: far more new items than the list draws outside its view.
+const newItems = Array.from({ length: 40 }, (_, i) => ({ ...itemAt(-1 - i), title: `new ${i}${" with a long title".repeat(i % 7)}`, iid: 1000 + i }));
+fixture.items = items;
 
 let rangeLoads = 0;
 const server = createServer(async (req, res) => {
@@ -186,15 +190,27 @@ try {
       await evaluate("history.back()");
       await until("document.querySelector('.items-split').dataset.detailOpen === 'false'", "phone list");
     }
-    const loads = rangeLoads;
-    await evaluate("document.querySelector('[aria-label=\"Refresh data\"]').click()");
-    const deadline = Date.now() + 10000;
-    while (rangeLoads === loads && Date.now() < deadline) await sleep(50);
-    assert.ok(rangeLoads > loads, `${name}: refresh reloads the range`);
-    await sleep(300);
+    const refresh = async (nextItems) => {
+      fixture.items = nextItems;
+      const loads = rangeLoads;
+      await evaluate("document.querySelector('[aria-label=\"Refresh data\"]').click()");
+      const deadline = Date.now() + 10000;
+      while (rangeLoads === loads && Date.now() < deadline) await sleep(50);
+      assert.ok(rangeLoads > loads, `${name}: refresh reloads the range`);
+      await sleep(300);
+    };
+    await refresh(items);
     const after = await read();
     assert.equal(await evaluate("document.querySelector('.item-row-selected')?.textContent.includes(" + JSON.stringify(target) + ")"), true, `${name}: the selected card stays marked`);
     assert.deepEqual([after.seen, after.top, after.firstTop], [before.seen, before.top, before.firstTop], `${name}: selection and refresh keep the scroll position`);
+
+    // New items above, and their removal, must not move the cards being read.
+    for (const [change, nextItems] of [["40 new items", [...newItems, ...items]], ["40 removed items", items]]) {
+      await refresh(nextItems);
+      const moved = await read();
+      assert.deepEqual(moved.seen, before.seen, `${name}: ${change} above keep the cards being read`);
+      assert.ok(Math.abs(moved.firstTop - before.firstTop) <= 1, `${name}: ${change} move the first card by ${moved.firstTop - before.firstTop}px`);
+    }
     console.log(`items-list-smoke: ${name}, ${walked.length} items in order, at most ${MAX_DRAWN} cards drawn`);
   }
   assert.deepEqual(errors, [], "Items must render without runtime exceptions");

@@ -232,6 +232,51 @@ function useItemRowHeights(listRef: RefObject<HTMLDivElement | null>) {
   return { measuredHeights: measured.heights, observeRows };
 }
 
+// Keeps the first visible card where it is when the items change. The browser
+// does this only for a card that stays rendered, and enough new or removed items
+// above it move it out of the drawn slice. A new sort order is a different list, so
+// it keeps the scroll offset instead.
+function useKeepReadingPosition({ listRef, items, sort, rows, scrollTop, pageScroll, scrollListBy }: {
+  listRef: RefObject<HTMLDivElement | null>;
+  items: ItemDTO[];
+  sort: ItemSort;
+  rows: readonly { offset: number; height: number }[];
+  scrollTop: number;
+  pageScroll: boolean;
+  scrollListBy: (deltaPx: number) => void;
+}) {
+  const shownRef = useRef({ items, sort, rows, scrollTop });
+  const heldRef = useRef<{ id: string; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const shown = shownRef.current;
+    shownRef.current = { items, sort, rows, scrollTop };
+    const list = listRef.current;
+    if (!list) return;
+
+    if (items !== shown.items && sort === shown.sort && shown.scrollTop > 0) {
+      const present = new Set(items.map((item) => item.id));
+      const index = shown.items.findIndex((item, i) =>
+        shown.rows[i]!.offset + shown.rows[i]!.height > shown.scrollTop && present.has(item.id));
+      heldRef.current = index < 0 ? null : { id: shown.items[index]!.id, top: shown.rows[index]!.offset - shown.scrollTop };
+    }
+    const held = heldRef.current;
+    if (!held) return;
+
+    const listTop = list.getBoundingClientRect().top;
+    const card = list.querySelector(`.item-row[data-item-id="${CSS.escape(held.id)}"]`);
+    if (card) {
+      heldRef.current = null;
+      scrollListBy(card.getBoundingClientRect().top - (pageScroll ? 0 : listTop) - held.top);
+      return;
+    }
+    // Not drawn here: go to its estimated place, which draws it, then correct.
+    const index = items.findIndex((item) => item.id === held.id);
+    if (index < 0) heldRef.current = null;
+    else scrollListBy(rows[index]!.offset - held.top - (pageScroll ? -listTop : list.scrollTop));
+  });
+}
+
 export function ItemsPage({
   items,
   windowTotal,
@@ -285,7 +330,7 @@ export function ItemsPage({
   // stylesheet drops the list's own scroller and the page scrolls instead. The
   // reset key is only the list's presence: a refresh or a filter change keeps the
   // reader's position.
-  const { listRef: itemsListRef, scrollTop, viewportHeight, handleScroll } = useListViewport<HTMLDivElement>({
+  const { listRef: itemsListRef, scrollTop, viewportHeight, handleScroll, scrollListBy } = useListViewport<HTMLDivElement>({
     defaultViewportPx: COMMIT_DEFAULT_VIEWPORT_PX,
     resetKey: items.length === 0,
     pageScroll: isDetailOverlay,
@@ -298,6 +343,7 @@ export function ItemsPage({
   );
   const visibleItems = useMemo(() => items.slice(virtual.start, virtual.end), [items, virtual.start, virtual.end]);
   useLayoutEffect(observeRows, [observeRows, visibleItems]);
+  useKeepReadingPosition({ listRef: itemsListRef, items, sort, rows: layout.rows, scrollTop, pageScroll: isDetailOverlay, scrollListBy });
   const heightBefore = layout.rows[virtual.start]?.offset ?? 0;
   const heightAfter = layout.totalHeightPx - (layout.rows[virtual.end]?.offset ?? layout.totalHeightPx);
   // An empty result renders the empty state instead of the list, so the element

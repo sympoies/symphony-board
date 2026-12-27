@@ -95,11 +95,24 @@ export function useListViewport<T extends HTMLElement = HTMLDivElement>({
     [],
   );
 
+  // Moves the list at once, without waiting for the scroll event to report it.
+  const scrollListBy = useCallback((deltaPx: number) => {
+    const el = listRef.current;
+    if (!el) return;
+    if (pageScroll) {
+      window.scrollBy({ top: deltaPx, behavior: "instant" });
+      setScrollTop(Math.max(0, -el.getBoundingClientRect().top));
+    } else {
+      el.scrollTop += deltaPx;
+      setScrollTop(el.scrollTop);
+    }
+  }, [pageScroll]);
+
   // The scrollbar gutter is deliberately NOT here. It was, and it worked only
   // because two of the four callers happen to pass their data array as
   // `resetKey`, so it changed identity when the list mounted. Live's key is
   // filter-derived and does not, which left its feed uncorrected on every cold
   // start -- the page looked right only after a filter was touched. Each list
   // now calls useScrollbarGutter with the condition it actually mounts on.
-  return { listRef, scrollTop, viewportHeight, resetScroll, handleScroll };
+  return { listRef, scrollTop, viewportHeight, resetScroll, handleScroll, scrollListBy };
 }
