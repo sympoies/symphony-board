@@ -1280,6 +1280,7 @@ a.rf-node-title:hover { color: var(--accent); }
   overflow: auto;
   padding-right: 2px;
 }
+.items-list-spacer { flex: none; }
 .item-row {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
@@ -1884,12 +1885,12 @@ a.rf-node-title:hover { color: var(--accent); }
     margin-right: calc(-1 * min(var(--list-scrollbar, 0px), var(--pane-gap)));
   }
   /* Reserve the bar whether or not the content currently overflows. The other
-     compensated lists are virtualized, so their scroll height comes from a row
-     count and widening one can never add or remove the bar. This one is a plain
-     flex column whose titles wrap, so its height IS width-dependent: without a
-     stable gutter the correction could widen the list, un-wrap a title, drop the
-     bar, measure 0, and put it straight back -- a 10px pane jitter, once per
-     frame, for any row count that lands within a line of the pane height. */
+     compensated lists size their scroll height from a row count, so widening one
+     can never add or remove the bar. This one measures cards whose titles wrap, so
+     its height IS width-dependent: without a stable gutter the correction could
+     widen the list, un-wrap a title, drop the bar, measure 0, and put it straight
+     back -- a 10px pane jitter, once per frame, for any row count that lands
+     within a line of the pane height. */
   .items-split > .items-list { scrollbar-gutter: stable; }
 }
 /* Both supporting columns run to the bottom of the list beside them.

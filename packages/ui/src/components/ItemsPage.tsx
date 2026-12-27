@@ -3,7 +3,7 @@ import { ExternalLink } from "./ExternalLink.tsx";
 import { DetailNav } from "./DetailNav.tsx";
 import { useDetailSwipe } from "../useDetailSwipe.ts";
 import { detailNavigation } from "../detail-navigation.ts";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, type TouchEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, type RefObject, type TouchEvent } from "react";
 import type { ItemDTO } from "@symphony-board/contract";
 import { Badge } from "./Badge.tsx";
 import { ItemMetricStrip } from "./ItemMetricStrip.tsx";
@@ -12,9 +12,10 @@ import { LabelChip } from "./LabelChip.tsx";
 import { MarkdownBody } from "./MarkdownBody.tsx";
 import { SourceRepo } from "./SourceRepo.tsx";
 import { itemMetricEntries } from "../item-metrics.ts";
-import { relativeTime, reviewThreadsLabel, type ColorOf, type ItemSort, type RelationCount, type TimeRange } from "../model.ts";
+import { COMMIT_DEFAULT_VIEWPORT_PX, ITEM_ROW_GAP_PX, buildItemRows, commitVirtualRange, relativeTime, reviewThreadsLabel, type ColorOf, type ItemSort, type RelationCount, type TimeRange } from "../model.ts";
 import { graphFocusHref, type ItemRouteFields } from "../nav.ts";
 import { useContentPaneHeight } from "../useContentPaneHeight.ts";
+import { useListViewport } from "../useListViewport.ts";
 import { useScrollbarGutter } from "../useScrollbarGutter.ts";
 import { useDetailScrollReset } from "../detail-scroll.ts";
 import { useMediaQuery } from "../useMediaQuery.ts";
@@ -197,6 +198,39 @@ function ItemDetail({
   );
 }
 
+// The real height of every card rendered so far at the current list width.
+// Widening or narrowing the list re-wraps the cards, so a new width starts over.
+function useItemRowHeights(listRef: RefObject<HTMLDivElement | null>) {
+  const [measured, setMeasured] = useState<{ width: number; heights: ReadonlyMap<string, number> }>(() => ({ width: 0, heights: new Map() }));
+  const observerRef = useRef<ResizeObserver | null>(null);
+
+  // Observes whatever is rendered now. The callback runs outside React's commit,
+  // and returns the previous state once nothing moves, so it cannot loop.
+  const observeRows = useCallback(() => {
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const list = listRef.current;
+    if (!list) return undefined;
+    observerRef.current ??= new ResizeObserver(() => {
+      const current = listRef.current;
+      if (!current) return;
+      const width = current.clientWidth;
+      const rows = Array.from(current.querySelectorAll<HTMLElement>(".item-row[data-item-id]"), (row) =>
+        [row.dataset.itemId!, row.getBoundingClientRect().height] as const,
+      );
+      setMeasured((previous) => {
+        const known = previous.width === width ? previous.heights : new Map<string, number>();
+        const changed = rows.filter(([id, height]) => height > 0 && known.get(id) !== height);
+        if (changed.length === 0 && previous.width === width) return previous;
+        return { width, heights: new Map([...known, ...changed]) };
+      });
+    });
+    const observer = observerRef.current;
+    list.querySelectorAll<HTMLElement>(".item-row[data-item-id]").forEach((row) => observer.observe(row));
+    return () => observer.disconnect();
+  }, [listRef]);
+
+  return { measuredHeights: measured.heights, observeRows };
+}
 
 export function ItemsPage({
   items,
@@ -247,9 +281,25 @@ export function ItemsPage({
   }, [items, selectedItem]);
   const detailScrollRef = useDetailScrollReset<HTMLElement>(selectedItem?.id ?? null);
   const detailNav = useMemo(() => detailNavigation(items, selectedIndex), [items, selectedIndex]);
-  // The list is a plain flex column rather than a virtualized one, so it wants
-  // the scrollbar measurement without the rest of useListViewport.
-  const itemsListRef = useRef<HTMLDivElement | null>(null);
+  // Only the cards near the viewport are rendered. Below the split breakpoint the
+  // stylesheet drops the list's own scroller and the page scrolls instead. The
+  // reset key is only the list's presence: a refresh or a filter change keeps the
+  // reader's position.
+  const { listRef: itemsListRef, scrollTop, viewportHeight, handleScroll } = useListViewport<HTMLDivElement>({
+    defaultViewportPx: COMMIT_DEFAULT_VIEWPORT_PX,
+    resetKey: items.length === 0,
+    pageScroll: isDetailOverlay,
+  });
+  const { measuredHeights, observeRows } = useItemRowHeights(itemsListRef);
+  const layout = useMemo(() => buildItemRows(items, measuredHeights), [items, measuredHeights]);
+  const virtual = useMemo(
+    () => commitVirtualRange({ ...layout, scrollTop, viewportHeight }),
+    [layout, scrollTop, viewportHeight],
+  );
+  const visibleItems = useMemo(() => items.slice(virtual.start, virtual.end), [items, virtual.start, virtual.end]);
+  useLayoutEffect(observeRows, [observeRows, visibleItems]);
+  const heightBefore = layout.rows[virtual.start]?.offset ?? 0;
+  const heightAfter = layout.totalHeightPx - (layout.rows[virtual.end]?.offset ?? layout.totalHeightPx);
   // An empty result renders the empty state instead of the list, so the element
   // this measures mounts late.
   const scrollbarPx = useScrollbarGutter(itemsListRef, [items.length === 0]);
@@ -334,11 +384,16 @@ export function ItemsPage({
             className="items-list"
             role="list"
             aria-label="Items"
+            onScroll={handleScroll}
             // See --list-scrollbar in styles.css: without it the detail pane
             // beside this list sits 29px away while the rest of the page uses 12.
             style={{ "--list-scrollbar": `${scrollbarPx}px` } as CSSProperties}
           >
-            {items.map((item) => {
+            {/* The spacers stand in for the cards that are not rendered. The rows
+                stay in normal flow so the browser's scroll anchoring holds the
+                reader's place when a card turns out taller than its estimate. */}
+            {heightBefore > 0 ? <div className="items-list-spacer" aria-hidden="true" style={{ height: heightBefore - ITEM_ROW_GAP_PX }} /> : null}
+            {visibleItems.map((item, visibleIndex) => {
               const accentColor = colorOf(item.source_id, item.project_path);
               const related = relationCounts.get(item.id) ?? null;
               const threadLabel = reviewThreadsLabel(item.review_threads);
@@ -354,6 +409,9 @@ export function ItemsPage({
                   key={item.id}
                   className={`item-row${accentColor ? " item-row-accent" : ""}${selected ? " item-row-selected" : ""}`}
                   role="listitem"
+                  aria-posinset={virtual.start + visibleIndex + 1}
+                  aria-setsize={items.length}
+                  data-item-id={item.id}
                   tabIndex={0}
                   aria-current={selected ? "true" : undefined}
                   onClick={() => selectItem(item)}
@@ -425,6 +483,7 @@ export function ItemsPage({
                 </article>
               );
             })}
+            {heightAfter > 0 ? <div className="items-list-spacer" aria-hidden="true" style={{ height: heightAfter - ITEM_ROW_GAP_PX }} /> : null}
           </div>
           {selectedItem ? (
             <ItemDetail

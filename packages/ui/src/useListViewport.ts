@@ -19,12 +19,17 @@ export function useListViewport<T extends HTMLElement = HTMLDivElement>({
   defaultViewportPx,
   resetKey,
   onMeasure,
+  pageScroll = false,
 }: {
   defaultViewportPx: number;
   // Identity change => the result set changed => scroll back to the top and
   // re-measure (a list that was empty only mounts its scroll container now).
   resetKey: unknown;
   onMeasure?: (el: T) => void;
+  // The list has no scroller of its own at this layout: it runs at full height
+  // and the page scrolls. The position is then how far the list's top has moved
+  // above the window.
+  pageScroll?: boolean;
 }) {
   const listRef = useRef<T | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -46,6 +51,27 @@ export function useListViewport<T extends HTMLElement = HTMLDivElement>({
     const el = listRef.current;
     if (!el) return;
 
+    if (pageScroll) {
+      const update = () => {
+        setScrollTop(Math.max(0, -el.getBoundingClientRect().top));
+        setViewportHeight(window.innerHeight);
+        onMeasureRef.current?.(el);
+      };
+      update();
+      window.addEventListener("scroll", update, { passive: true });
+      window.addEventListener("resize", update);
+      // Content above the list can grow or shrink without a scroll event.
+      const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+      observer?.observe(document.body);
+      return () => {
+        window.removeEventListener("scroll", update);
+        window.removeEventListener("resize", update);
+        observer?.disconnect();
+      };
+    }
+
+    // Back from page scrolling, the last position was the page's.
+    setScrollTop(el.scrollTop);
     const updateHeight = () => {
       setViewportHeight(el.clientHeight || defaultViewportPx);
       onMeasureRef.current?.(el);
@@ -62,7 +88,7 @@ export function useListViewport<T extends HTMLElement = HTMLDivElement>({
     return () => resizeObserver.disconnect();
     // `resetKey` re-runs the effect when the data set changes, so a list that
     // first renders empty (no scroll container) starts observing once it mounts.
-  }, [resetKey, defaultViewportPx]);
+  }, [resetKey, defaultViewportPx, pageScroll]);
 
   const handleScroll = useCallback(
     (event: UIEvent<T>) => setScrollTop(event.currentTarget.scrollTop),

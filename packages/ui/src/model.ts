@@ -1496,7 +1496,8 @@ export function commitVirtualRange({
   scrollTop,
   viewportHeight,
 }: {
-  rows: CommitVirtualRow[];
+  // Only the geometry is read, so the Items list shares this.
+  rows: readonly { offset: number; height: number }[];
   totalHeightPx: number;
   scrollTop: number;
   viewportHeight: number;
@@ -1522,6 +1523,26 @@ export function commitVirtualRange({
   return { start, end, totalHeightPx };
 }
 
+// --- Items list virtualization ---
+// Item cards wrap, so every height is content-dependent. The page measures each
+// card it renders; a card not rendered yet reserves this typical height.
+export const ITEM_ROW_ESTIMATE_PX = 200;
+export const ITEM_ROW_GAP_PX = 8;
+
+// Every card's offset and height (its trailing gap included), in list order.
+// `commitVirtualRange` picks the visible slice from it.
+export function buildItemRows(
+  items: readonly Pick<ItemDTO, "id">[],
+  measuredHeights: ReadonlyMap<string, number>,
+): { rows: { offset: number; height: number }[]; totalHeightPx: number } {
+  let offset = 0;
+  const rows = items.map((item) => {
+    const row = { offset, height: (measuredHeights.get(item.id) ?? ITEM_ROW_ESTIMATE_PX) + ITEM_ROW_GAP_PX };
+    offset += row.height;
+    return row;
+  });
+  return { rows, totalHeightPx: offset };
+}
 
 function cleanText(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
