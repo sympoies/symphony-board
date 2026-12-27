@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import {
+  appFetch,
   applyAndroidSafeAreaInsets,
   applyWideViewport,
   internalRouteHashFromHref,
@@ -111,4 +114,67 @@ test("applyWideViewport forces the fixed width on Android and restores the respo
   applyWideViewport(true, null, web.win);
   applyWideViewport(true, "desktop", web.win);
   assert.equal(web.meta.get("content"), "width=device-width, initial-scale=1.0");
+});
+
+// The native HTTP plugin hands the body to the WebView one bridge round trip per
+// chunk. The fake below is that plugin's command surface; `body` is what the
+// server sent, still encoded.
+async function withNativeHttp<T>(
+  reply: { headers: Array<[string, string]>; body: Uint8Array },
+  run: (sentHeaders: () => Record<string, string>) => Promise<T>,
+): Promise<T> {
+  let sent: Record<string, string> = {};
+  let offset = 0;
+  const invoke = async (cmd: string, _args: unknown, options?: { headers: Record<string, string> }): Promise<unknown> => {
+    if (cmd === "plugin:http|fetch") {
+      sent = Object.fromEntries(JSON.parse(decodeURIComponent(options!.headers["client-config"]!)).headers);
+      return 1;
+    }
+    if (cmd === "plugin:http|fetch_send") {
+      return { status: 200, statusText: "OK", url: "https://board.example/api/range", headers: reply.headers, rid: 2 };
+    }
+    if (cmd === "plugin:http|fetch_read_body") {
+      const part = reply.body.subarray(offset, offset + 64);
+      offset += part.length;
+      return part.length > 0 ? new Uint8Array([...part, 0]).buffer : new Uint8Array([1]).buffer;
+    }
+    return null;
+  };
+  const host = globalThis as { window?: unknown };
+  const realWindow = host.window;
+  host.window = { __TAURI_INTERNALS__: { invoke }, location: { protocol: "http:" } };
+  try {
+    return await run(() => sent);
+  } finally {
+    host.window = realWindow;
+  }
+}
+
+test("the Android client asks for gzip and decodes the still-compressed body in the WebView", async () => {
+  const text = JSON.stringify({ items: Array.from({ length: 200 }, (_, i) => ({ id: i, title: "é item" })) });
+  const body = gzipSync(text);
+  await withNativeHttp({ headers: [["content-encoding", "gzip"], ["x-encoded-length", String(body.length)]], body }, async (sentHeaders) => {
+    const res = await appFetch("https://board.example/api/range", { cache: "no-store" }, "android");
+    assert.equal(sentHeaders()["accept-encoding"], "gzip");
+    assert.equal(await res.text(), text);
+    // Load diagnostics read these off the response.
+    assert.equal(res.status, 200);
+    assert.equal(res.url, "https://board.example/api/range");
+    assert.equal(res.headers.get("x-encoded-length"), String(body.length));
+  });
+});
+
+test("an Android response the server did not compress is passed through", async () => {
+  await withNativeHttp({ headers: [["content-type", "application/json"]], body: new TextEncoder().encode('{"ok":true}') }, async () => {
+    const res = await appFetch("https://board.example/api/sync-control", undefined, "android");
+    assert.deepEqual(await res.json(), { ok: true });
+  });
+});
+
+test("the Android shell leaves gzip decoding to the WebView", async () => {
+  // With the plugin's `gzip` feature the native side decodes the body into 4 KB
+  // chunks again; without `unsafe-headers` it drops the Accept-Encoding header.
+  const cargo = await readFile(new URL("../../android/src-tauri/Cargo.toml", import.meta.url), "utf8");
+  const features = /^tauri-plugin-http = .*features = \[([^\]]*)\]/m.exec(cargo)?.[1];
+  assert.equal(features, '"unsafe-headers"');
 });

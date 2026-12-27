@@ -14,13 +14,11 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-# `gzip` enables reqwest gzip negotiation + transparent decompression, so this
-# client sends Accept-Encoding: gzip and decodes the compressed contract the UI
-# sidecar serves (see docker/ui-nginx.conf). The Android shell loads the same
-# remote contract through @tauri-apps/plugin-http, so without it the mobile
-# client fetches it uncompressed even when the server offers gzip — matching the
-# desktop and standalone crates.
-tauri-plugin-http = { version = "2", features = ["gzip"] }
+# The WebView asks for gzip and decodes it (packages/ui/src/runtime.ts), so the
+# body crosses the Android bridge compressed and in few chunks. `unsafe-headers`
+# lets its Accept-Encoding header through. Do not enable `gzip` here: native
+# decoding splits the body into 4 KB chunks, one bridge round trip each (#951).
+tauri-plugin-http = { version = "2", features = ["unsafe-headers"] }
 tauri-plugin-opener = "2"
 # Native filesystem cache for the contract: the Android WebView does not reliably
 # persist IndexedDB or hold a ~1.5MB localStorage value, so the cold-start cache

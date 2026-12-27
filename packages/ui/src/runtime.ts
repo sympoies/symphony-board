@@ -2,6 +2,8 @@
 //   - browser/web deploy: use normal Web APIs
 //   - Tauri desktop: use native plugins for cross-origin HTTP and external links
 
+import { ANDROID_CLIENT_KIND, currentClientKind } from "./viewconfig.ts";
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && (window.location.protocol === "tauri:" || "__TAURI_INTERNALS__" in window);
 }
@@ -133,12 +135,30 @@ export interface AppFetchInit extends RequestInit {
   connectTimeout?: number;
 }
 
-export async function appFetch(url: string, init?: AppFetchInit): Promise<Response> {
-  if (isTauriRuntime() && isHttpUrl(url)) {
-    const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-    return tauriFetch(url, init);
-  }
-  return fetch(url, init as RequestInit);
+// Android moves a native response body into the WebView one bridge round trip per
+// chunk, and a natively decoded gzip body arrives in 4 KB chunks: a 45 MB range
+// took about 10,900 round trips, which kept the app and WebView processes busy
+// for the whole load (#951). So the Android shell passes the body through still
+// compressed (see its Cargo.toml) and the WebView decodes it here.
+export async function appFetch(url: string, init?: AppFetchInit, clientKind: string | null = currentClientKind()): Promise<Response> {
+  if (!isTauriRuntime() || !isHttpUrl(url)) return fetch(url, init as RequestInit);
+  const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
+  if (clientKind !== ANDROID_CLIENT_KIND) return tauriFetch(url, init);
+  const headers = new Headers(init?.headers);
+  if (!headers.has("accept-encoding")) headers.set("accept-encoding", "gzip");
+  return decodeGzipResponse(await tauriFetch(url, { ...init, headers }));
+}
+
+function decodeGzipResponse(res: Response): Response {
+  if (!res.body || res.headers.get("content-encoding") !== "gzip") return res;
+  const decoded = new Response(res.body.pipeThrough(new DecompressionStream("gzip")), {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+  // The constructor cannot set `url`, which the load diagnostics read.
+  Object.defineProperty(decoded, "url", { value: res.url });
+  return decoded;
 }
 
 export async function openExternalUrl(url: string): Promise<boolean> {

@@ -57,9 +57,19 @@ function parseJsonPayload(text: string): unknown {
 }
 
 async function readContractPayload(res: Response): Promise<{ body: unknown; bytes: number }> {
-  if (typeof res.text === "function") {
-    const text = await res.text();
-    return { body: parseJsonPayload(text), bytes: utf8ByteLength(text) };
+  // Count and decode the body as it arrives. Decoding a 45 MB range in one step,
+  // and encoding it again to count its bytes, blocked the main thread for longer
+  // than parsing it did (#951).
+  if (res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    let bytes = 0;
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      bytes += part.value.byteLength;
+      text += decoder.decode(part.value, { stream: true });
+    }
+    return { body: parseJsonPayload(text + decoder.decode()), bytes };
   }
   const body = await readJson(res);
   const text = typeof body === "string" ? body : JSON.stringify(body);
@@ -303,8 +313,8 @@ export const CONTRACT_CONNECT_TIMEOUT_MS = 10_000;
 export const CONTRACT_REQUEST_TIMEOUT_MS = 60_000;
 // The Android thin client needs a far larger ceiling. The 60s above assumed the
 // cost was a slow LINK; in practice the link is fine (the ~1.5MB gzip arrives in
-// well under a second) and the time goes to CLIENT-SIDE work: gunzip to ~15MB,
-// marshal that ~15MB body across the Tauri Android IPC bridge, then JSON.parse.
+// well under a second) and the time goes to CLIENT-SIDE work: moving the body
+// across the Tauri Android IPC bridge, gunzip to ~15MB, then JSON.parse.
 // On weak hardware (an e-ink tablet) that exceeds 60s, so the attempt aborts and
 // the outer loop re-fetches forever — the "Loading contract…" / "Failed to fetch"
 // retry storm. Desktop/web have no IPC hop and decode fast, so they keep 60s; the
@@ -1001,7 +1011,7 @@ export const LIVE_SNAPSHOT_CONNECT_TIMEOUT_MS = 5_000;
 export const LIVE_SNAPSHOT_REQUEST_TIMEOUT_MS = 12_000;
 // The Android thin client needs a larger snapshot ceiling for the same reason as
 // the contract (see CONTRACT_REQUEST_TIMEOUT_MS_ANDROID): the cold-start seed is
-// ~4.8MB decoded, and the gunzip + Tauri IPC marshal + JSON.parse can exceed 12s
+// ~4.8MB decoded, and the Tauri IPC marshal + gunzip + JSON.parse can exceed 12s
 // on weak e-ink hardware, leaving Live stuck "Connecting…" and re-probing forever.
 // Desktop/web decode fast and keep 12s.
 export const LIVE_SNAPSHOT_REQUEST_TIMEOUT_MS_ANDROID = 60_000;
