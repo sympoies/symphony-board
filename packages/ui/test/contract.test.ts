@@ -923,6 +923,13 @@ test("formatContractLoadError: substitutes the cache age and leaves no slot behi
   }
 });
 
+test("formatContractLoadError: a page without cached data gets the cause alone", () => {
+  assert.equal(formatContractLoadError("server", null), "Symphony Board hit an error.");
+  for (const kind of CONTRACT_LOAD_ERROR_KINDS) {
+    assert.doesNotMatch(formatContractLoadError(kind, null), /cached|\{|—/, `${kind} headline claims no cached data`);
+  }
+});
+
 // The per-file diffstat is the one board read that reaches a provider, and the
 // one that is allowed to be missing: a static deploy has no route, a server may
 // have no token for the repo, and the provider itself can fail. Every one of
