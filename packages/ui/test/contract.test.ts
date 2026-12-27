@@ -628,6 +628,55 @@ test("fetchContract aborts a stalled request via the per-attempt timeout", async
   }
 });
 
+test("a load splits its time into waiting, receiving and parsing", async () => {
+  const realFetch = globalThis.fetch;
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    const raw = new TextEncoder().encode(JSON.stringify({ contract_version: "4.0.0", items: [] }));
+    globalThis.fetch = (async () => {
+      await pause(60);
+      const body = new ReadableStream({
+        async start(controller) {
+          controller.enqueue(raw.slice(0, 10));
+          await pause(300);
+          controller.enqueue(raw.slice(10));
+          controller.close();
+        },
+      });
+      return new Response(body, { status: 200 });
+    }) as unknown as typeof fetch;
+    const { meta } = await fetchContractWithMetadata("./contract.json", null, null, { retries: 0 });
+    const { waitMs, receiveMs, parseMs } = meta.phases!;
+    assert.ok(waitMs >= 50 && waitMs < 250, `waited ${waitMs} ms`);
+    assert.ok(receiveMs >= 200, `received for ${receiveMs} ms`);
+    assert.ok(parseMs >= 0 && waitMs + receiveMs + parseMs <= meta.durationMs + 2, `parsed for ${parseMs} of ${meta.durationMs} ms`);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a load that its caller stops ends its request and is not retried", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const caller = new AbortController();
+    let requests = 0;
+    let stopped = false;
+    globalThis.fetch = ((_url: string, init: RequestInit) => {
+      requests += 1;
+      return new Promise((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => { stopped = true; reject(new Error("aborted")); });
+        setTimeout(() => reject(new Error("still running")), 200);
+      });
+    }) as unknown as typeof fetch;
+    const load = fetchContract("./contract.json", null, null, { retries: 2, sleep: async () => {}, signal: caller.signal });
+    caller.abort();
+    await assert.rejects(load);
+    assert.deepEqual({ requests, stopped }, { requests: 1, stopped: true });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("fetchContract bounds each attempt with an abort signal and a connect timeout", async () => {
   const realFetch = globalThis.fetch;
   try {

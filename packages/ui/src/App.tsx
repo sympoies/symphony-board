@@ -556,7 +556,7 @@ export function App() {
   // The newest complete range request of the load effect (#977). Opening Commits
   // asks for the slim view as well, but the complete answer is still used: it can
   // take tens of seconds on a phone, so it must not be thrown away and asked again.
-  const completeLoadRef = useRef<{ key: string; loaded: Promise<LoadedContract> } | null>(null);
+  const completeLoadRef = useRef<{ key: string; loaded: Promise<LoadedContract>; stop: AbortController } | null>(null);
   if (pageNeedsFullRange(page)) fullRangeLatchRef.current = true;
   const rangeView: RangeViewDTO | undefined = rangeViewFor(
     page,
@@ -592,7 +592,9 @@ export function App() {
     // Manual refresh / post-sync reload is the explicit escape hatch that lets a
     // network load replace an uploaded file contract.
     fileEnvAuthoritativeRef.current = false;
-    // This load is newer than a complete request that is still running.
+    // This load is newer than a complete request that is still running. With a slim
+    // view nothing else waits for that request, so it can end.
+    if (rangeView) completeLoadRef.current?.stop.abort();
     completeLoadRef.current = null;
     // board-scope OFF: no contract to reload (Live-only) — a manual refresh /
     // post-sync reload is a no-op for the (absent) board, never an error.
@@ -901,6 +903,8 @@ export function App() {
     initAttemptRef.current = 0;
     setRetrying(false);
     setLoading(true);
+    // The load effect must run even when this is the server it already used.
+    setReloadKey((k) => k + 1);
   }, []);
 
   // Cold-start accelerator: paint the last (stale) contract for this server from
@@ -934,6 +938,7 @@ export function App() {
     // the "Loading contract…" gate (which never resolves with no fetch in flight).
     if (contractDisabled) {
       fileEnvAuthoritativeRef.current = false;
+      completeLoadRef.current?.stop.abort();
       completeLoadRef.current = null;
       initAttemptRef.current = 0;
       setEnv(null);
@@ -981,12 +986,16 @@ export function App() {
     const range = primaryRange!;
     const completeKey = JSON.stringify([serverBaseUrl, range.from, range.to, reloadKey]);
     const complete = completeLoadRef.current?.key === completeKey ? completeLoadRef.current : null;
+    // A request for another server, range or retry round has no reader any more. On a
+    // phone it would still compete with the new one for the network and the CPU.
+    if (!complete) completeLoadRef.current?.stop.abort();
+    const stop = !rangeView && complete ? complete.stop : new AbortController();
     const primaryLoad = !rangeView && complete
       ? complete.loaded
       : usesStaticContractFastPath(range, staticDeployment, env ? generatedNowMs : Date.now(), tz)
-        ? fetchContractWithMetadata(undefined, serverBaseUrl, undefined, { retries: 0 })
-        : fetchRangeContractWithMetadata(range, serverBaseUrl, { retries: 0 }, rangeView);
-    completeLoadRef.current = rangeView ? complete : { key: completeKey, loaded: primaryLoad };
+        ? fetchContractWithMetadata(undefined, serverBaseUrl, undefined, { retries: 0, signal: stop.signal })
+        : fetchRangeContractWithMetadata(range, serverBaseUrl, { retries: 0, signal: stop.signal }, rangeView);
+    completeLoadRef.current = rangeView ? complete : { key: completeKey, loaded: primaryLoad, stop };
     if (rangeView && complete) {
       // A complete env clears `rangeView`, so this effect runs again and finishes the
       // load with the same answer. If the request failed, the next page asks again.
@@ -1037,6 +1046,8 @@ export function App() {
       });
     return () => {
       cancelled = true;
+      // Only a complete answer can still be used by another page.
+      if (rangeView) stop.abort();
       if (initRetryTimerRef.current) {
         clearTimeout(initRetryTimerRef.current);
         initRetryTimerRef.current = null;
