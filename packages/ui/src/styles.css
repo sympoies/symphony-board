@@ -1280,7 +1280,17 @@ a.rf-node-title:hover { color: var(--accent); }
   overflow: auto;
   padding-right: 2px;
 }
-.items-list-spacer { flex: none; }
+/* A fast fling outruns the cards, so the space reserved for them shows card
+   outlines. One outline is ITEM_ROW_ESTIMATE_PX tall plus ITEM_ROW_GAP_PX. */
+.items-list-spacer {
+  flex: none;
+  background:
+    linear-gradient(var(--line) 200px, transparent 0) left top / 1px 208px repeat-y,
+    linear-gradient(var(--line) 200px, transparent 0) right top / 1px 208px repeat-y,
+    linear-gradient(var(--line) 1px, var(--panel) 0 199px, var(--line) 0 200px, transparent 0) left top / 100% 208px repeat-y;
+}
+/* The space above the cards is counted up from the first drawn one. */
+.items-list-spacer:first-child { background-position: left bottom -8px, right bottom -8px, left bottom -8px; }
 .item-row {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
