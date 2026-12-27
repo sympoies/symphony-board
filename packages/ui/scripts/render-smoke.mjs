@@ -5469,7 +5469,8 @@ try {
   await sleep(150);
   await send("Runtime.evaluate", { expression: "location.hash = '#/live'" });
   await sleep(400);
-  await waitHtml("document.querySelector('.live-page .live-feed .live-event')");
+  // A row slides in from above; measure where it comes to rest.
+  await waitHtml("document.querySelector('.live-page .live-feed .live-event')?.getAnimations().every((a) => a.animationName !== 'live-enter')");
   const liveFoldable = (await send("Runtime.evaluate", {
     expression: `(() => {
       const feed = document.querySelector('.live-feed');
