@@ -1,4 +1,6 @@
 import { useRankedRows } from "./RankMore.tsx";
+import { placeNameTip } from "./RankChart.tsx";
+import { labelClipped } from "../rank-scale.ts";
 import { EntityLink } from "./ExternalLink.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type Ref } from "react";
 import type { ActivityDTO, ActivityDailyDTO } from "@symphony-board/contract";
@@ -399,6 +401,15 @@ function ActivityRangeSummary({ trend }: { trend: ActivityTrend }) {
   );
 }
 
+// The rank rows' name-tip rule for this list: a row shows its full name on hover
+// or focus only when the name is cut. A tap still opens the repository.
+function armRepoTip(event: { currentTarget: HTMLElement }) {
+  const row = event.currentTarget;
+  const tip = row.querySelector<HTMLElement>(".rank-name-tip");
+  row.dataset.nameTip = labelClipped(row.querySelector<HTMLElement>(".hm-range-repo-name")) ? "show" : "none";
+  if (tip) placeNameTip(tip);
+}
+
 // Top repos by events for the selected range. Split out of the summary so it can
 // sit BELOW the trend chart (order: summary -> trend -> top repos).
 function ActivityTopRepos({ trend }: { trend: ActivityTrend }) {
@@ -418,10 +429,13 @@ function ActivityTopRepos({ trend }: { trend: ActivityTrend }) {
                   "--repo-share": `${maxRepoCount > 0 ? Math.max(4, Math.round((repo.count / maxRepoCount) * 100)) : 0}%`,
                 } as CSSProperties
               }
+              onPointerEnter={armRepoTip}
+              onFocus={armRepoTip}
             >
               <span className="hm-range-repo">
                 <EntityLink className="hm-range-repo-name" sourceId={repo.source_id} entity={{ kind: "repo", projectPath: repo.project_path }}>{repo.project_path ?? "(no project)"}</EntityLink>
                 <small><EntityLink sourceId={repo.source_id} entity={{ kind: "source" }}>{sourceDisplayName(repo.source_id) || repo.source_id}</EntityLink></small>
+                <span className="rank-name-tip" aria-hidden="true">{repo.project_path ?? "(no project)"}</span>
               </span>
               <b>{repo.count.toLocaleString("en-US")}</b>
               <span className="hm-range-repo-bar" aria-hidden="true" />

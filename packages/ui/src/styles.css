@@ -2806,6 +2806,7 @@ a.rf-node-title:hover { color: var(--accent); }
   font-size: 13px;
 }
 .hm-range-repo {
+  position: relative;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -6645,14 +6646,27 @@ a.pane-row-cr:hover { text-decoration: none; }
 /* Keyboard focus takes precedence within the rank plot. A tap can leave
    :hover on an unfocused row even when the browser reports hover support. */
 @media (hover: hover) {
-  .live-rank-plot:not(:has(:focus-visible)) .live-rank-item[data-name-tip="show"]:hover .rank-name-tip {
+  .live-rank-plot:not(:has(:focus-visible)) .live-rank-item[data-name-tip="show"]:hover .rank-name-tip,
+  .hm-range-repos ol:not(:has(:focus-visible)) li[data-name-tip="show"]:hover .rank-name-tip {
     opacity: 1;
     visibility: visible;
   }
 }
-.live-rank-item[data-name-tip="show"]:focus-within .rank-name-tip {
+.live-rank-item[data-name-tip="show"]:focus-within .rank-name-tip,
+.hm-range-repos li[data-name-tip="show"]:focus-within .rank-name-tip {
   opacity: 1;
   visibility: visible;
+}
+/* A full-width list row: the tip starts at the name and wraps within the name
+   column, so a long path never leaves the panel. */
+.hm-range-repos .rank-name-tip {
+  left: 0;
+  transform: none;
+  max-width: 100%;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
 }
 /* Phone rank labels sit under narrow vertical bars. A long token can wrap in
    that footer while still reporting no horizontal overflow, so RankChart never

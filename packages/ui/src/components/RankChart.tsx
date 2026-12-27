@@ -30,6 +30,20 @@ export type RankChartItem = {
   selected?: boolean;
 };
 
+// Keeps a name tip inside the viewport. CSS opens it below its row; it flips
+// above only when that placement would cross the bottom gutter.
+export function placeNameTip(tip: HTMLElement) {
+  // Clear the previous focus's override before measuring again, so a row that
+  // moved since its last focus gets positioned for its current place.
+  tip.style.top = "";
+  tip.style.bottom = "";
+  const viewportBottom = document.documentElement.clientHeight - 8;
+  if (tip.getBoundingClientRect().bottom > viewportBottom) {
+    tip.style.top = "auto";
+    tip.style.bottom = "calc(100% + 6px)";
+  }
+}
+
 // Decides a row's name tip when it is hovered or focused, not when it renders:
 // whether the label clips depends on the layout the stylesheet chose for this
 // width. Written to the row directly, so a hover costs no React render.
@@ -45,20 +59,7 @@ function armNameTip(row: HTMLElement, label: string, selectable: boolean) {
   row.dataset.nameTip = showsNameTip({ clipped, selectable }) ? "show" : "none";
   if (!footer) return;
   const tip = footer.querySelector<HTMLElement>(".rank-name-tip");
-  if (tip) {
-    // Clear the previous focus's override before measuring again, so a row that
-    // moved since its last focus gets positioned for its current place.
-    tip.style.top = "";
-    tip.style.bottom = "";
-    const viewportBottom = document.documentElement.clientHeight - 8;
-    const tipRect = tip.getBoundingClientRect();
-    // CSS tips usually open below their footer. Flip only when that placement
-    // would cross the bottom gutter.
-    if (tipRect.bottom > viewportBottom) {
-      tip.style.top = "auto";
-      tip.style.bottom = "calc(100% + 6px)";
-    }
-  }
+  if (tip) placeNameTip(tip);
   if (!name) return;
   const nameLeft = name.getBoundingClientRect().left;
   row.style.setProperty("--tip-x", `${Math.round(nameLeft - footer.getBoundingClientRect().left)}px`);

@@ -8040,6 +8040,61 @@ try {
     await send("Runtime.evaluate", { expression: "for (const child of document.body.children) child.style.visibility = ''; document.querySelector('#smoke-bottom-name-tip').style.visibility = '';" });
   }
   await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  await send("Runtime.evaluate", { expression: "location.hash = '#/activity?tab=overview'" });
+  // The Overview's "Top repos by events" list follows the same name-tip rule
+  // (#923). The list is narrowed until the real first name clips, so the tip is
+  // read with the text production gave it.
+  await waitHtml("document.querySelector('.hm-top-repos li .hm-range-repo-name')");
+  const topRepoTip = (await send("Runtime.evaluate", {
+    expression: `(async () => {
+      const list = document.querySelector('.hm-top-repos ol');
+      const row = list?.querySelector('li');
+      const name = row?.querySelector('.hm-range-repo-name');
+      if (!row || !name) return { found: false };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+      const visible = () => { const tip = row.querySelector('.rank-name-tip'); return !!tip && getComputedStyle(tip).visibility === 'visible'; };
+      const clips = () => name.scrollWidth > name.clientWidth + 1;
+      const boxes = () => [row, ...row.children, name].map((el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; });
+      const fits = !clips();
+      name.focus();
+      await settle();
+      const visibleWhenFits = visible();
+      name.blur();
+      list.style.width = '120px';
+      row.scrollIntoView({ block: 'center' });
+      await settle();
+      const before = boxes();
+      name.focus({ preventScroll: true });
+      await settle();
+      const after = boxes();
+      const tip = row.querySelector('.rank-name-tip');
+      const r = tip?.getBoundingClientRect();
+      return {
+        found: true,
+        fits,
+        visibleWhenFits,
+        clipped: clips(),
+        focused: document.activeElement === name,
+        link: name.matches('a[href][target="_blank"]'),
+        fullName: name.textContent,
+        tipText: tip?.textContent ?? null,
+        visibleOnFocus: visible(),
+        readable: !!tip && tip.scrollWidth <= tip.clientWidth + 1 && tip.scrollHeight <= tip.clientHeight + 1,
+        insideViewport: !!r && r.left >= 0 && r.right <= document.documentElement.clientWidth && r.top >= 0 && r.bottom <= document.documentElement.clientHeight,
+        clearOfName: !!r && (r.top >= name.getBoundingClientRect().bottom || r.bottom <= name.getBoundingClientRect().top),
+        rowStable: before.every((box, i) => box.every((edge, j) => Math.abs(edge - after[i][j]) < 1)),
+      };
+    })()`,
+    awaitPromise: true,
+    returnByValue: true,
+  })).result.value || {};
+  if (process.env.SYMPHONY_BOARD_SMOKE_SHOTS) {
+    const shot = await send("Page.captureScreenshot", { format: "png" });
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    mkdirSync(process.env.SYMPHONY_BOARD_SMOKE_SHOTS, { recursive: true });
+    writeFileSync(join(process.env.SYMPHONY_BOARD_SMOKE_SHOTS, "top-repos-name-tooltip-412x900.png"), Buffer.from(shot.data, "base64"));
+  }
+  await send("Runtime.evaluate", { expression: "document.activeElement?.blur(); document.querySelector('.hm-top-repos ol')?.style.removeProperty('width')" });
   await send("Runtime.evaluate", { expression: "location.hash = '#/activity'" });
   await send("Emulation.setDeviceMetricsOverride", { width: 2048, height: 1152, deviceScaleFactor: 1, mobile: false });
   await sleep(250);
@@ -10122,6 +10177,7 @@ try {
     ],
     [phoneRankName.found && phoneRankName.label === smokeBranchLabel && phoneRankName.clipped === true && phoneRankName.whiteSpace === "nowrap" && phoneRankName.textOverflow === "ellipsis" && phoneRankName.overflow === "hidden" && phoneRankName.armed === "show" && phoneRankName.tipVisibleOnFocus === true && phoneRankName.tipText.includes(smokeBranchLabel) && phoneRankName.tipLabelText === smokeBranchLabel && phoneRankName.tipLabelPreserved === true && phoneRankName.tipWhiteSpace === "normal" && phoneRankName.tipTextOverflow === "clip" && phoneRankName.tipOverflow !== "hidden" && phoneRankName.tipFullyReadable === true && phoneRankName.tipLabelWhiteSpace === "normal" && phoneRankName.tipLabelTextOverflow === "clip" && phoneRankName.tipLabelOverflow !== "hidden" && phoneRankName.tipLabelFullyReadable === true && phoneRankName.nameInsideRow === true && phoneRankName.rowHeight === phoneRankName.rowHeightBefore && phoneRankName.columnsAndRowStable === true, `commits: a long rank name ellipsizes with its full production tooltip label readable at 412x900 without shifting the row or its other cells (${JSON.stringify(phoneRankName)})`],
     [bottomNameTip.found && bottomNameTip.truncated === true && bottomNameTip.text === smokeBranchLabel && bottomNameTip.beforeFix?.bottom > 892 && [bottomNameTip.tipFirstEntry, bottomNameTip.tipSecondEntry].every((tip) => tip?.focused === true && tip?.visible === true && tip.top >= 8 && tip.bottom <= 892), `rank name tip: a truncated branch label that crosses the 412x900 bottom gutter before placement fits after first focus and repeat focus (${JSON.stringify(bottomNameTip)})`],
+    [topRepoTip.found && topRepoTip.fits === true && topRepoTip.visibleWhenFits === false && topRepoTip.clipped === true && topRepoTip.focused === true && topRepoTip.link === true && topRepoTip.visibleOnFocus === true && topRepoTip.tipText === topRepoTip.fullName && topRepoTip.readable === true && topRepoTip.insideViewport === true && topRepoTip.clearOfName === true && topRepoTip.rowStable === true, `activity: focusing a truncated "Top repos by events" name shows the full name in a readable tooltip at 412x900 without shifting the row, and a name that fits shows none (${JSON.stringify(topRepoTip)})`],
     [
       rankMore.length >= 5 && rankMore.every((b) => b.more === false && b.rows <= 8),
       `activity: no stack-tier list offers more rows when every row is already shown (${JSON.stringify(rankMore)})`,
