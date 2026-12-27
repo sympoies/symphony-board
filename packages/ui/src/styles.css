@@ -180,6 +180,31 @@ body::after {
   height: var(--android-safe-area-bottom, 0px);
 }
 
+/* In-app update notice (installed Tauri clients only): floats above every page and sheet. */
+.app-update {
+  position: fixed;
+  right: calc(12px + var(--android-safe-area-right, 0px));
+  bottom: calc(12px + var(--android-safe-area-bottom, 0px));
+  z-index: 70;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  box-sizing: border-box;
+  max-width: min(420px, calc(100vw - 24px));
+  padding: 10px 12px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-float);
+}
+.app-update p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.app-update p[role="alert"] { color: var(--warn); }
+.app-update-actions { display: flex; gap: 8px; margin-left: auto; }
+.app-update-actions .toggle:disabled { opacity: 0.6; cursor: not-allowed; }
+
 /* Auto-hiding scrollbars: transparent at rest, painted only while the scroller
    carries data-scrolling="true" (setupAutoHideScrollbars flags it on scroll and
    clears it after a short idle) or while the pointer hovers the bar. The track is

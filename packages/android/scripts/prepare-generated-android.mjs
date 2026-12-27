@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveSigning, injectReleaseSigning } from "./lib/android-signing.mjs";
+import { injectUpdateManifest } from "./lib/android-update.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mainDir = join(here, "..", "src-tauri", "gen", "android", "app", "src", "main");
@@ -23,9 +24,10 @@ const manifest = readFileSync(manifestPath, "utf8")
     'android:label="@string/app_name"',
     'android:label="@string/app_name"\n        android:roundIcon="@mipmap/ic_launcher_round"',
   );
-writeFileSync(manifestPath, manifest);
+writeFileSync(manifestPath, injectUpdateManifest(manifest));
 
-const mainActivityPath = join(mainDir, "java", "com", "sympoies", "symphonyboard", "android", "MainActivity.kt");
+const packagePath = join("java", "com", "sympoies", "symphonyboard", "android");
+const mainActivityPath = join(mainDir, packagePath, "MainActivity.kt");
 writeFileSync(
   mainActivityPath,
   `package com.sympoies.symphonyboard.android
@@ -39,6 +41,7 @@ import androidx.core.view.WindowInsetsCompat
 import java.util.Locale
 
 class MainActivity : TauriActivity() {
+    private val appUpdate = AppUpdate(this)
     private var safeInsetTop = 0f
     private var safeInsetRight = 0f
     private var safeInsetBottom = 0f
@@ -60,9 +63,15 @@ class MainActivity : TauriActivity() {
         super.onCreate(savedInstanceState)
     }
 
+    override fun onResume() {
+        super.onResume()
+        appUpdate.onResume()
+    }
+
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         webView.addJavascriptInterface(SafeAreaBridge(), "symphonyAndroidInsets")
+        appUpdate.attach(webView)
 
         // Honor a fixed-width viewport meta (width=N) and scale it to fit the screen.
         // With the default width=device-width meta this is a no-op (the normal
@@ -118,6 +127,12 @@ class MainActivity : TauriActivity() {
 `,
 );
 
+// The in-app updater and its JVM unit test are ordinary Kotlin files next to this script.
+const updateTestDir = join(mainDir, "..", "test", packagePath);
+mkdirSync(updateTestDir, { recursive: true });
+copyFileSync(join(here, "AppUpdate.kt"), join(mainDir, packagePath, "AppUpdate.kt"));
+copyFileSync(join(here, "AppUpdateTest.kt"), join(updateTestDir, "AppUpdateTest.kt"));
+
 // Adaptive launcher icon, authored entirely from vectors so the script stays
 // self-contained (no committed PNGs, no `tauri icon` at build time). The five
 // cyan equalizer bars are the foreground; a solid brand-navy fill is the
@@ -165,6 +180,16 @@ const writeRes = (relPath, contents) => {
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, contents);
 };
+
+// The one folder AppUpdateFileProvider may share with Android's installer.
+writeRes(
+  "xml/update_file_paths.xml",
+  `<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>
+`,
+);
 
 writeRes("drawable/ic_launcher_foreground.xml", barsVector("0.66", CYAN));
 // Themed-icon monochrome layer (Android 13+): launchers tint a single-color

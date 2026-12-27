@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
+import { AppUpdateNotice } from "./components/AppUpdateNotice.tsx";
 import {
   applyWideViewport,
   installAndroidSafeAreaInsets,
@@ -53,5 +54,6 @@ if (!root) throw new Error("missing #root");
 createRoot(root).render(
   <StrictMode>
     <App />
+    <AppUpdateNotice />
   </StrictMode>,
 );

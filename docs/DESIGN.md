@@ -228,6 +228,11 @@ as a client-side transport bridge and the opener plugin for external links):
 | `packages/android` | Android | Thin client; no localhost default — uses `VITE_SYMPHONY_BOARD_SERVER_URL` or Settings |
 | `packages/desktop-standalone` | macOS | Bundles a Node sidecar running `src/cli/app-server.ts` |
 
+Inside a shell the UI also reads this repository's latest GitHub Release to offer
+a [client update](running.md#client-updates). The UI only selects the release;
+the native shell downloads, verifies and installs it, and accepts only this
+repository's release assets.
+
 ### Pages
 
 | Page | Route | Purpose | Primary data source |

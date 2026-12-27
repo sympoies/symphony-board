@@ -12,6 +12,12 @@ Publishing a GitHub Release builds and publishes three public artifact sets:
 Images are public and contain no secrets, config, databases, or emitted
 contracts.
 
+The macOS and Android asset names are also what installed clients look for when
+they [update themselves](docs/running.md#client-updates); the version, size and
+SHA-256 come from GitHub's release API, so there is no separate update manifest.
+Renaming an asset strands every installed client on its current version: change
+`packages/ui/src/app-update.ts` first and ship that under the old names.
+
 ## Versioning
 
 Releases use SemVer tags (`vX.Y.Z`) matching the root `package.json` version.

@@ -65,7 +65,7 @@ Run from the repository root with `pnpm --filter @symphony-board/ui <script>`:
 | `build:dev` | Build React StrictMode bundle to `dist-dev/` for `smoke:dev`. |
 | `typecheck` | Run `tsc -p tsconfig.json --noEmit`. |
 | `test` | Run pure view-model and preference unit tests (`test/*.test.ts`). |
-| `smoke` | Run six headless Chrome stages against `dist/`. |
+| `smoke` | Run seven headless Chrome stages against `dist/`. |
 | `smoke:dev` | Run render-smoke against `dist-dev/` (StrictMode; also run in CI). |
 | `smoke:standalone` | Run render-smoke against `dist-standalone/`. |
 | `preview` | Preview the built `dist/` bundle locally. |
@@ -96,6 +96,7 @@ Production smoke runs these checks in order before the final render stage.
 3. `ranking-controls-smoke.mjs` expands rankings beyond 50 rows and collapses them at different widths. Set `SYMPHONY_BOARD_LAYOUT_OUT` for captures from this and the preceding stage.
 4. `commit-churn-smoke.mjs` checks day slots, additions, deletions, partial stats and tooltips.
 5. `commits-columns-smoke.mjs` checks column layout and overlap across widths.
+6. `app-update-smoke.mjs` offers a fake installed client a newer release and checks that a refused checksum is reported. Set `SMOKE_SCREENSHOT_DIR` for captures.
 
 Finally, `render-smoke.mjs` loads the built app in headless Chrome and verifies:
 

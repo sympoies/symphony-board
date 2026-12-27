@@ -71,6 +71,7 @@ packages/
   ui/                         Vite + React web UI, logic tests, render-smoke
   desktop/                    thin macOS Tauri shell
   desktop-standalone/         macOS Tauri shell + bundled Node sidecar
+  desktop-updater/            in-place release update linked by both macOS shells
   android/                    thin Android Tauri shell
 ```
 
@@ -95,6 +96,7 @@ Add the extra gates that match your change:
 | **Logic coverage** | `pnpm coverage` | Covers backend `.ts` and UI `.ts` only; `.tsx` is gated by render-smoke. |
 | **Shell scripts** | `shellcheck scripts/*.sh scripts/ci/*.sh scripts/demo/*.sh` | Runs in CI on tracked shell scripts. |
 | **Desktop apps** | `pnpm desktop:build`<br>`pnpm desktop-standalone:build` | macOS; standalone bundles the active Node 24 binary. |
+| **Desktop updater** | `cargo test` in `packages/desktop-updater` | macOS only. `clients.yml` runs it, checks both desktop shells and builds the Android app when their packages change. |
 | **Android app** | `pnpm android:build:apk` | Requires Android SDK/NDK; see [packages/android/README.md](packages/android/README.md). |
 
 Desktop release packaging accepts only Apple Silicon (`aarch64-apple-darwin`).

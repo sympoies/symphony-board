@@ -272,6 +272,26 @@ scripts/install-release-app.sh
 
 Or clear quarantine manually with `xattr -dr com.apple.quarantine "<app>"`.
 
+### Client Updates
+
+The two macOS apps and the Android app check this repository's latest stable
+GitHub Release on launch, then hourly while open. When it is newer and carries
+the client's asset, a notice offers it; **Later** hides that version until the
+next launch. Pre-releases are never offered. The web UI updates with its server.
+
+| Client | After you accept |
+| --- | --- |
+| macOS apps | Downloads the zip, checks its size and SHA-256, swaps the app in place and restarts. |
+| Android | Downloads the APK, checks its size, SHA-256, package, version and signing key, then opens Android's installer. Confirm there and choose **Open**. The first update also asks you to allow installs from Symphony Board. |
+
+Any mismatch is refused with a message, and the installed version keeps running.
+The checksum proves the file is the one GitHub published; the macOS builds are
+unsigned, so nothing beyond the release itself vouches for them.
+
+The first version with this feature must be installed by hand. The macOS app must
+be in a folder your user can write to. After an in-app update, Homebrew still
+records the version it installed.
+
 ## Inspection Helpers
 
 ```sh

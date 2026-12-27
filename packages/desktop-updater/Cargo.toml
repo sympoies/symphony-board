@@ -1,0 +1,15 @@
+[package]
+name = "symphony-board-desktop-updater"
+version = "0.1.0"
+description = "In-place release update shared by the two symphony-board macOS apps"
+authors = ["sympoies"]
+edition = "2021"
+publish = false
+
+[dependencies]
+# Same reqwest line and TLS backend as tauri-plugin-http, so the apps link one HTTP stack.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+tempfile = "3"

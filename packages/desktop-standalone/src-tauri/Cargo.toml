@@ -9,6 +9,7 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+symphony-board-desktop-updater = { path = "../../desktop-updater" }
 tauri = { version = "2", features = [] }
 # `gzip` enables reqwest gzip negotiation + transparent decompression, so this
 # client sends Accept-Encoding: gzip and decodes the compressed contract the UI

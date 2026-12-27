@@ -54,7 +54,15 @@ updates:
       - dependency-name: "node"
         versions: ["~> 25.0"]
 
-  # --- Rust crates behind the three Tauri apps (each Cargo.lock is committed) ---
+  # --- Rust crates behind the three Tauri apps, plus the updater both desktop apps link
+  # (each Cargo.lock is committed) ---
+  - package-ecosystem: cargo
+    directory: "/packages/desktop-updater"
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        update-types: [minor, patch]
   - package-ecosystem: cargo
     directory: "/packages/desktop/src-tauri"
     schedule:
