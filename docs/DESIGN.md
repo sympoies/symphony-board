@@ -162,6 +162,12 @@ errors cause incomplete runs).
   once at half size and keeps that size for the repo. The cap stays at 4,000
   records per connection. Remaining pages or exhausted retries mean partial
   coverage. Auth, rate limits and client timeouts never trigger resizing.
+- A full GitHub sweep that meets a secondary rate limit sends nothing, waits,
+  and reads the affected project and kind again from its first page. It waits as
+  long as `Retry-After` says, or until the reset when the hourly budget is empty
+  too, else 1, 2 and 4 minutes. One sweep waits at most three times and
+  8 minutes in total, because it holds the run slot that incremental syncs need.
+  After that a limited read leaves it partial. Incremental syncs never wait.
 - GitLab retries per-item GraphQL `Timeout on validation of query` errors
   with the same delays. Exhaustion preserves the item and marks the source
   partial so unknown notes cannot retire edges.
