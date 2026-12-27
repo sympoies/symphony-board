@@ -161,6 +161,7 @@ const SMOKE_COMMIT_FILE_PATHS = [
   "test/commit-files.test.ts",
 ];
 let rangeFailOnce = false;
+let rangeFails = false;
 let graphNeighborhoodRequestCount = 0;
 const graphNeighborhoodRequestUrls = [];
 let graphNeighborhoodFailOnce = false;
@@ -896,7 +897,7 @@ async function handleSmokeRequest(req, res) {
       rangeRequestLog.push(req.url || "/api/range");
       const delayMs = rangeResponseDelayMs;
       if (delayMs > 0) await sleep(delayMs);
-      if (rangeFailOnce) {
+      if (rangeFailOnce || rangeFails) {
         rangeFailOnce = false;
         res.writeHead(500, JSON_HEADERS).end(JSON.stringify({ error: "smoke_range_failed" }));
         return;
@@ -1775,6 +1776,39 @@ try {
   await send("Runtime.evaluate", { expression: "location.hash = '#/commits'" });
   await waitHtml("document.querySelector('.commits-page .commit-row')");
   const backToCommitsUrls = [...rangeRequestLog].slice(rangeUrlsBeforeSlim.length + slimCommitsUrls.length + slimThenItemsUrls.length);
+  // #975: when that complete request fails, a page that needs it must say so
+  // instead of counting the slim env, and Retry must open it. The cache now holds
+  // the complete env, so clear it to cold start on the slim view again.
+  await send("Storage.clearDataForOrigin", { origin: `http://127.0.0.1:${HTTP_PORT}`, storageTypes: "indexeddb" });
+  await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/?slim-range-view=2` });
+  await waitHtml("document.querySelector('.commits-page .commit-row')");
+  rangeResponseDelayMs = 0;
+  rangeFails = true;
+  const failedCompletePages = {};
+  for (const page of ["items", "reviews"]) {
+    await send("Runtime.evaluate", { expression: `location.hash = '#/${page}'` });
+    failedCompletePages[page] = await waitValue(`(() => {
+      const banner = document.querySelector('[data-testid="range-load-banner"]');
+      if (!banner || !document.querySelector('.page-tabs .tab-on[href^="#/${page}"]')) return null;
+      return {
+        headline: banner.querySelector('.banner-degraded-msg').textContent,
+        retry: banner.querySelector('button')?.textContent.trim(),
+        tabs: document.querySelectorAll('.page-tabs a.tab').length,
+        page: !!document.querySelector('.${page}-page'),
+        counts: !!document.querySelector('.view-chrome, .count, .empty'),
+      };
+    })()`) || {};
+  }
+  await send("Runtime.evaluate", { expression: "location.hash = '#/commits'" });
+  const commitsAfterFailure = await waitValue("document.querySelectorAll('.commits-page .commit-row').length || null") || 0;
+  await send("Runtime.evaluate", { expression: "location.hash = '#/items'" });
+  await waitHtml("document.querySelector('.page-tabs .tab-on[href^=\"#/items\"]') && document.querySelector('[data-testid=\"range-load-banner\"]')");
+  rangeFails = false;
+  await send("Runtime.evaluate", { expression: "document.querySelector('[data-testid=\"range-load-banner\"] button').click()" });
+  const retriedItems = await waitValue(`(() => {
+    const rows = document.querySelectorAll('.items-page .item-row').length;
+    return rows > 0 && !document.querySelector('[data-testid="range-load-banner"]') ? rows : null;
+  })()`) || 0;
   // Back to the Live landing the rest of the run expects.
   await send("Runtime.evaluate", { expression: "localStorage.setItem('symphony-board:default-tab','live')" });
   await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/` });
@@ -5435,7 +5469,8 @@ try {
   await sleep(150);
   await send("Runtime.evaluate", { expression: "location.hash = '#/live'" });
   await sleep(400);
-  await waitHtml("document.querySelector('.live-page .live-feed .live-event')");
+  // A row slides in from above; measure where it comes to rest.
+  await waitHtml("document.querySelector('.live-page .live-feed .live-event')?.getAnimations().every((a) => a.animationName !== 'live-enter')");
   const liveFoldable = (await send("Runtime.evaluate", {
     expression: `(() => {
       const feed = document.querySelector('.live-feed');
@@ -9192,6 +9227,9 @@ try {
     [itemsLoadingTabs.tabs > 1 && itemsLoadingTabs.active === "Items", `range view: the tabs stay while the complete env loads (${JSON.stringify(itemsLoadingTabs)})`],
     [commitsWhileLoading.hash === "#/commits" && commitsWhileLoading.rows > 0 && commitsWhileLoading.loadingView === false, `range view: Commits shows its loaded rows while the complete env loads (${JSON.stringify(commitsWhileLoading)})`],
     [backToCommitsUrls.length === 0, `range view: returning to Commits keeps the complete env without a new request (${JSON.stringify(backToCommitsUrls)})`],
+    [Object.values(failedCompletePages).every((view) => view.retry === "Retry now" && view.tabs > 1 && view.page === false && view.counts === false && !view.headline.includes("cached data")), `range view: a failed complete request shows the error and Retry instead of slim counts (${JSON.stringify(failedCompletePages)})`],
+    [commitsAfterFailure > 0, `range view: Commits keeps its rows after a failed complete request (${commitsAfterFailure})`],
+    [retriedItems === slimItemsRows, `range view: Retry loads the complete range and opens Items (${retriedItems} of ${slimItemsRows} rows)`],
     ...commitsLinkDecoration.map((result, index) => {
       const width = [412, 1280][index];
       const covered = ["title", "repo", "author", "pullRequest", "branch", "sha"];

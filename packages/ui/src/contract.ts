@@ -433,9 +433,11 @@ export const contractLoadErrorCopy: Record<ContractLoadErrorKind, string> = {
   unknown: "Can't reach Symphony Board — showing cached data from {freshness}.",
 };
 
-// Resolve a banner headline for a kind, substituting the cache-age phrase.
-export function formatContractLoadError(kind: ContractLoadErrorKind, freshness: string): string {
-  return contractLoadErrorCopy[kind].replace("{freshness}", freshness);
+// Resolve a banner headline for a kind, substituting the cache-age phrase. A page
+// that has no data to show passes null and gets the cause alone.
+export function formatContractLoadError(kind: ContractLoadErrorKind, freshness: string | null): string {
+  const copy = contractLoadErrorCopy[kind];
+  return freshness === null ? copy.replace(" — showing cached data from {freshness}", "") : copy.replace("{freshness}", freshness);
 }
 
 // Per-attempt overall-timeout signal. `AbortSignal.timeout` is the direct path,

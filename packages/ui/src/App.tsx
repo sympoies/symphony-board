@@ -563,7 +563,7 @@ export function App() {
   // A slim env must never be rendered by a page that needs the complete one. It
   // stays loaded (so the range it anchors does not reseed) but shows the loading
   // view until the refetch the load effect issues for the changed `rangeView`
-  // lands; a failed refetch surfaces the error instead of loading forever. Going
+  // lands; a failed refetch shows the error and Retry there instead. Going
   // back to Commits meanwhile shows its slim rows again: that page needs no more.
   const slimEnvStale = !!env?.range_query?.view && pageNeedsFullRange(page) && envAuthority !== "file";
   // #488: the primary env follows the selected range directly. File /
@@ -1955,6 +1955,35 @@ export function App() {
     );
   }
 
+  // Degraded-data banner: the inline error means the live range refetch failed.
+  // Classify the (string-only) error to a friendly English headline and fold in the
+  // age of the cached contract still on screen (freshnessLabel clamps a skewed/future
+  // generated_at to "just now"); a stale slim env is not on screen, so it has none.
+  // The raw message/URL lives only behind the Details disclosure, never inline.
+  // Compact strip on the .banner family (not the full-page .state-msg), so it stays a
+  // short left-aligned bar instead of a tall centered block. Mirrors the fatal
+  // screen's good affordances: a live-`retrying` status line and the same Retry now
+  // button.
+  const rangeLoadBanner = error && env ? (
+    <div className="banner warn banner-degraded" data-testid="range-load-banner">
+      <p className="banner-degraded-msg">
+        {formatContractLoadError(classifyContractLoadError(error, online), slimEnvStale ? null : freshnessLabel(env.generated_at))}
+      </p>
+      <div className="banner-degraded-actions">
+        <button type="button" className="toggle" onClick={retryContractLoad}>
+          Retry now
+        </button>
+        <span className="banner-degraded-status" role="status" aria-live="polite">
+          {retrying ? "Reconnecting automatically…" : "Automatic retries are paused."}
+        </span>
+      </div>
+      <details className="banner-degraded-details">
+        <summary>Details</summary>
+        <pre className="banner-degraded-raw">{error}</pre>
+      </details>
+    </div>
+  ) : null;
+
   // The solid cold-start splash covers this during the initial load; it stays a
   // safe non-blank fallback if the splash is ever dismissed (e.g. the boot
   // timeout, or a later server-URL change re-entering loading) — never a blank
@@ -1962,13 +1991,15 @@ export function App() {
   // content yet" (contractLoadingViewVisible), NOT `loading` alone, so a board the
   // cold-start cache already painted is never hidden behind this overlay while the
   // background revalidation fetch runs — see the helper for the full rationale.
-  // The tabs stay: a long range can take tens of seconds on a phone (#951).
-  if ((slimEnvStale && !error) || contractLoadingViewVisible(loading, env !== null)) {
+  // The tabs stay: a long range can take tens of seconds on a phone (#951). A page
+  // that needs the complete env stays here after a failed load too, with the error
+  // instead of numbers counted from the slim one.
+  if (slimEnvStale || contractLoadingViewVisible(loading, env !== null)) {
     return withProviderLinks(
       <div className="app app-wide">
         {shellHeader}
         {pageTabs}
-        <div className="state-msg">Loading contract…</div>
+        {rangeLoadBanner ?? <div className="state-msg">Loading contract…</div>}
       </div>
     );
   }
@@ -2026,15 +2057,6 @@ export function App() {
   if (!activeRange) return <div className="state-msg error">Could not derive a default range from the loaded contract.</div>;
   if (!visibleEnv) return null;
   const unsupported = majorOf(env.contract_version) !== SUPPORTED_MAJOR;
-  const rangeLoadError = error;
-  // Degraded-data banner: the inline error means the live range refetch failed but
-  // a cached contract is still on screen. Classify the (string-only) error to a
-  // friendly English headline and fold in the cache age (freshnessLabel clamps a
-  // skewed/future generated_at to "just now"). The raw message/URL lives only
-  // behind the Details disclosure, never inline.
-  const rangeLoadBannerText = rangeLoadError
-    ? formatContractLoadError(classifyContractLoadError(rangeLoadError, online), freshnessLabel(env.generated_at))
-    : null;
 
   // The whole board has no data at all (fresh install / not yet synced) — drives
   // the board-empty treatment instead of a misleading "nothing in this range".
@@ -2128,27 +2150,7 @@ export function App() {
           />
         </div>
       )}
-      {rangeLoadError ? (
-        // Compact strip on the .banner family (not the full-page .state-msg), so it
-        // stays a short left-aligned bar instead of a tall centered block. Mirrors
-        // the fatal screen's good affordances: a live-`retrying` status line and the
-        // same Retry now button, with the raw error tucked into a Details disclosure.
-        <div className="banner warn banner-degraded" data-testid="range-load-banner">
-          <p className="banner-degraded-msg">{rangeLoadBannerText}</p>
-          <div className="banner-degraded-actions">
-            <button type="button" className="toggle" onClick={retryContractLoad}>
-              Retry now
-            </button>
-            <span className="banner-degraded-status" role="status" aria-live="polite">
-              {retrying ? "Reconnecting automatically…" : "Automatic retries are paused."}
-            </span>
-          </div>
-          <details className="banner-degraded-details">
-            <summary>Details</summary>
-            <pre className="banner-degraded-raw">{rangeLoadError}</pre>
-          </details>
-        </div>
-      ) : null}
+      {rangeLoadBanner}
       {page === "settings" ? (
         // Settings is handled by the early return above (so it works without a
         // contract); this branch stays only for completeness of the page switch.
