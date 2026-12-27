@@ -70,7 +70,7 @@ copies both into the generated project and adds the manifest entries. After
 `pnpm android:build:apk`, run the tests from `src-tauri/gen/android`:
 
 ```sh
-./gradlew :app:testUniversalReleaseUnitTest --tests '*.AppUpdateTest'
+./gradlew :app:testUniversalDebugUnitTest --tests '*.AppUpdateTest'
 ```
 
 ## CI: build + publish the APK on release

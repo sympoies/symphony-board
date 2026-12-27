@@ -73,6 +73,11 @@ jobs:
       # One ABI and no signing key: this proves the app compiles, not that it can ship.
       - name: Build an unsigned arm64 APK
         run: pnpm --filter @symphony-board/android run build:apk --target aarch64
+      # The page calls the updater by name, so a minified release build must not rename or drop it.
+      - name: Check the release build keeps the updater's page interface
+        working-directory: packages/android/src-tauri/gen/android/app/build/outputs/mapping
+        run: grep -rE 'void install\(java\.lang\.String,java\.lang\.String,java\.lang\.String,long\).* -> install$' .
+      # The generated project has unit tests for the debug build type only (the AGP 9 default).
       - name: Test the updater
         working-directory: packages/android/src-tauri/gen/android
-        run: ./gradlew --no-daemon :app:testUniversalReleaseUnitTest --tests '*.AppUpdateTest'
+        run: ./gradlew --no-daemon :app:testUniversalDebugUnitTest --tests '*.AppUpdateTest'
