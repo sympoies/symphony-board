@@ -1823,7 +1823,9 @@ try {
   const nextRequest = async (count) => {
     for (let i = 0; i < 100 && rangeRequestLog.length === count; i++) await sleep(50);
   };
-  const viewsSince = (count) => rangeRequestLog.slice(count).map((url) => (url.includes("view=commits") ? "commits" : "complete"));
+  // Only the range in the route: the development build asks for the default range
+  // twice, and the second request can come after the count.
+  const viewsSince = (count) => rangeRequestLog.slice(count).filter((url) => url.includes(firstRange)).map((url) => (url.includes("view=commits") ? "commits" : "complete"));
   let urlsBefore = rangeRequestLog.length;
   rangeResponseDelayMs = 2000;
   await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/?first-range=1` });
