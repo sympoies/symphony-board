@@ -31,7 +31,7 @@ Commits, Activity, Metrics, Board, Graph, Items, Reviews, Settings.
 
 Board, Graph, Activity, Commits, Items, and Metrics share one URL-backed date
 range (`today`, `yesterday`, `this week`, `last week`, `1w`, `1mo`, `3mo`,
-`6mo`, `1y`). New Android clients default to `1w`, other clients to `this week`. Commits requests `view=commits`. Static contracts serve the emitted window; custom ranges query
+`6mo`, `1y`). New Android clients default to `1w`, other clients to `this week`. Commits, Live and Settings request `view=commits` until a page that needs the complete range is opened. Static contracts serve the emitted window; custom ranges query
 `/api/range` (locked to the snapshot when built with
 `VITE_SYMPHONY_BOARD_STATIC`).
 

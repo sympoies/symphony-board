@@ -34,6 +34,11 @@ export function acceptsGzip(acceptEncoding: string | string[] | undefined): bool
 // for any windowed (/api/range) board scope. A custom header survives decoding
 // (unlike Content-Length), so the client reads the encoded size directly. The
 // static /contract.json keeps its own .gz-probe path and never reaches here.
+//
+// `Content-Length` keeps the body in one piece on the way. Without it Node sends the
+// body chunked, and nginx passes it on in chunks of its 8 KB buffers. The Android app
+// moves a body into its page one round trip per chunk, so that set the pace of the
+// whole download (#977).
 export function sendJsonMaybeGzip(
   res: ServerResponse,
   status: number,
@@ -47,16 +52,19 @@ export function sendJsonMaybeGzip(
       "Content-Type": "application/json",
       "Cache-Control": "no-store",
       "Content-Encoding": "gzip",
+      "Content-Length": String(gz.length),
       "X-Encoded-Length": String(gz.length),
       Vary: "Accept-Encoding",
     });
     res.end(gz);
     return;
   }
+  const length = String(Buffer.byteLength(text));
   res.writeHead(status, {
     "Content-Type": "application/json",
     "Cache-Control": "no-store",
-    "X-Encoded-Length": String(Buffer.byteLength(text)),
+    "Content-Length": length,
+    "X-Encoded-Length": length,
     Vary: "Accept-Encoding",
   });
   res.end(text);

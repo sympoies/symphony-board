@@ -19,6 +19,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ContractEnvelope } from "@symphony-board/contract";
 import type { ContractLoadMetadata } from "../contract.ts";
+import type { PageOpenTimes } from "../page-open-times.ts";
 import { refreshDebugTab } from "../debug-refresh.ts";
 import { useStoreStats, useDaemonLogs, useLiveSnapshotInfo, useTokenRateLimits } from "../useDebug.ts";
 import { type DebugTab } from "../nav.ts";
@@ -37,13 +38,14 @@ interface Props {
   serverBaseUrl: string | null;
   env: ContractEnvelope | null;
   contractMeta: ContractLoadMetadata | null;
+  pageOpenTimes: PageOpenTimes;
   tab: DebugTab;
   onTab: (tab: DebugTab) => void;
   onRefreshData: () => Promise<boolean>;
   onClose: () => void;
 }
 
-export function DebugPage({ serverBaseUrl, env, contractMeta, tab, onTab, onRefreshData, onClose }: Props) {
+export function DebugPage({ serverBaseUrl, env, contractMeta, pageOpenTimes, tab, onTab, onRefreshData, onClose }: Props) {
   const { stats, loading, refresh } = useStoreStats(serverBaseUrl);
   const live = useLiveSnapshotInfo(serverBaseUrl);
   const logs = useDaemonLogs(serverBaseUrl);
@@ -108,7 +110,7 @@ export function DebugPage({ serverBaseUrl, env, contractMeta, tab, onTab, onRefr
 
       <DebugTabs active={tab} onTab={onTab} />
 
-      {tab === "contract" ? <ContractPanel env={env} contractMeta={contractMeta} /> : null}
+      {tab === "contract" ? <ContractPanel env={env} contractMeta={contractMeta} pageOpenTimes={pageOpenTimes} /> : null}
       {tab === "store" ? <StorePanel stats={stats} loading={loading} /> : null}
       {tab === "live" ? <LivePanel live={live} serverBaseUrl={serverBaseUrl} /> : null}
       {tab === "sync" ? <SyncPanel stats={stats} loading={loading} /> : null}

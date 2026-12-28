@@ -479,7 +479,7 @@ test("usesStaticContractFastPath: the 90d window or a static deploy uses contrac
   assert.equal(usesStaticContractFastPath(week, true, REF_NOW, "UTC"), true, "static deploy always -> bundled contract.json");
 });
 
-test("rangeViewFor: only Commits on a range projection asks for the slim view, until a full page latches", () => {
+test("rangeViewFor: a range projection starts slim, until a page that needs the complete one latches", () => {
   assert.equal(rangeViewFor("commits", false, true), "commits");
   assert.equal(rangeViewFor("commits", false, true, "commits"), "commits");
   assert.equal(rangeViewFor("commits", true, true), undefined, "a latched full envelope is not downgraded");
@@ -490,7 +490,9 @@ test("rangeViewFor: only Commits on a range projection asks for the slim view, u
   }
   assert.equal(rangeViewFor("live", false, true, "commits"), "commits", "Live keeps a loaded slim view rather than forcing a reload");
   assert.equal(rangeViewFor("live", false, true, "full"), undefined, "Live keeps a loaded complete env");
-  assert.equal(rangeViewFor("live", false, true), undefined, "Live asks for nothing slim before any env exists");
+  for (const page of ["live", "settings"]) {
+    assert.equal(rangeViewFor(page, false, true), "commits", `${page} reads no range rows, so it must not start the complete download (#977)`);
+  }
   assert.equal(rangeViewFor("live", true, true, "commits"), undefined, "a latched session never keeps the slim view");
   assert.equal(rangeViewFor("settings", false, true, "commits"), "commits", "Commits -> Settings keeps the slim view: no full-range refetch");
   assert.equal(rangeViewFor("settings", false, true, "full"), undefined, "Settings keeps a loaded complete env");

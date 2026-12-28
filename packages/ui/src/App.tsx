@@ -3,9 +3,10 @@ import { detailRouteController } from "./detail-route.ts";
 import { inPageHref } from "./nav.ts";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ContractEnvelope, ActivityDailyDTO, ItemDTO, RangeViewDTO } from "@symphony-board/contract";
-import { fetchContractWithMetadata, fetchRangeContractWithMetadata, fetchActivityDaily, fetchGraphNeighborhood, parseContractWithMetadata, majorOf, resolveEndpoint, endpointRequiresServerUrl, SUPPORTED_MAJOR, INIT_LOAD_PATIENT_ATTEMPTS, initLoadRetryDelayMs, contractLoadingViewVisible, classifyContractLoadError, formatContractLoadError, type ContractLoadMetadata, type LoadedContract } from "./contract.ts";
+import { fetchContractWithMetadata, fetchRangeContractWithMetadata, fetchActivityDaily, fetchGraphNeighborhood, parseContractWithMetadata, majorOf, resolveEndpoint, endpointRequiresServerUrl, SUPPORTED_MAJOR, INIT_LOAD_PATIENT_ATTEMPTS, initLoadRetryDelayMs, contractLoadingViewVisible, classifyContractLoadError, formatContractLoadError, type ContractLoadMetadata } from "./contract.ts";
 import { dismissBootSplash, setBootSplashStatus, bootSplashReady, BOOT_SPLASH_MAX_MS } from "./boot-splash.ts";
 import { applyWideViewport } from "./runtime.ts";
+import { PageDrawn, usePageOpenTimes } from "./page-open-times.ts";
 import { useOnlineStatus } from "./online-status.ts";
 import { loadCachedContract, saveCachedContract, pickColdStartEnv } from "./contract-cache.ts";
 import {
@@ -396,6 +397,7 @@ export function App() {
   useEffect(() => {
     setMobileControlPanel(null);
   }, [page]);
+  const { times: pageOpenTimes, onPageDrawn } = usePageOpenTimes(route.page === "debug" ? "debug" : page, env, contractMeta);
   // The shared item-facet lens (source/state/kind) for items / board / graph /
   // repo-analytics, read STRICTLY from the URL route (isource/istate/ikind) — the
   // single source of truth shared by the content filters AND the chips. One set
@@ -551,15 +553,11 @@ export function App() {
     return clampRangeToCeiling(selectedRange, deviceCeiling, clock, tz);
   }, [selectedRange, env, generatedNowMs, tz, deviceCeiling]);
   const customRange = !!activeRange && !!staticRange && !sameTimeRange(activeRange, staticRange);
-  // #870: the Commits page alone loads the slim `commits` range view. Once any
-  // page that needs the complete envelope has been opened the latch stays set,
-  // so leaving Commits costs one reload and returning does not downgrade. The
-  // static contract.json fast-path has no views, so it never asks for one.
+  // #870: pages that do not need the complete envelope load the slim `commits` range
+  // view. Once any page that needs it has been opened the latch stays set, so leaving
+  // Commits costs one reload and returning does not downgrade. The static
+  // contract.json fast-path has no views, so it never asks for one.
   const fullRangeLatchRef = useRef(false);
-  // The newest complete range request of the load effect (#977). Opening Commits
-  // asks for the slim view as well, but the complete answer is still used: it can
-  // take tens of seconds on a phone, so it must not be thrown away and asked again.
-  const completeLoadRef = useRef<{ key: string; loaded: Promise<LoadedContract>; stop: AbortController } | null>(null);
   if (pageNeedsFullRange(page)) fullRangeLatchRef.current = true;
   const rangeView: RangeViewDTO | undefined = rangeViewFor(
     page,
@@ -595,10 +593,6 @@ export function App() {
     // Manual refresh / post-sync reload is the explicit escape hatch that lets a
     // network load replace an uploaded file contract.
     fileEnvAuthoritativeRef.current = false;
-    // This load is newer than a complete request that is still running. With a slim
-    // view nothing else waits for that request, so it can end.
-    if (rangeView) completeLoadRef.current?.stop.abort();
-    completeLoadRef.current = null;
     // board-scope OFF: no contract to reload (Live-only) — a manual refresh /
     // post-sync reload is a no-op for the (absent) board, never an error.
     if (contractDisabled) {
@@ -621,6 +615,10 @@ export function App() {
     pending.push(primaryLoad
       .then((loaded) => {
         if (fileEnvAuthoritativeRef.current) return;
+        loadedContract = true;
+        // A page that needs the complete range was opened after this request started.
+        // Its own request is newer, and a slim answer must not replace that range.
+        if (loaded.env.range_query?.view && fullRangeLatchRef.current) return;
         setEnv(loaded.env);
         setEnvAuthority("server");
         setContractMeta(loaded.meta);
@@ -628,7 +626,6 @@ export function App() {
         // Refresh the cold-start cache keyed by the loaded range (#488).
         void saveCachedContract(serverBaseUrl, loaded.env, { range, bytes: loaded.meta.bytes });
         setError(null);
-        loadedContract = true;
       })
       .catch((err: unknown) => {
         setError((err as Error).message);
@@ -944,8 +941,6 @@ export function App() {
     // the "Loading contract…" gate (which never resolves with no fetch in flight).
     if (contractDisabled) {
       fileEnvAuthoritativeRef.current = false;
-      completeLoadRef.current?.stop.abort();
-      completeLoadRef.current = null;
       initAttemptRef.current = 0;
       setEnv(null);
       setEnvAuthority(null);
@@ -990,29 +985,10 @@ export function App() {
     // dynamic /api/range projection. tz is unknown before the first env, so
     // primaryRange seeds in UTC; the loaded env then drives the displayed range.
     const range = primaryRange!;
-    const completeKey = JSON.stringify([serverBaseUrl, range.from, range.to, reloadKey]);
-    const complete = completeLoadRef.current?.key === completeKey ? completeLoadRef.current : null;
-    // A request for another server, range or retry round has no reader any more. On a
-    // phone it would still compete with the new one for the network and the CPU.
-    if (!complete) completeLoadRef.current?.stop.abort();
-    const stop = !rangeView && complete ? complete.stop : new AbortController();
-    const primaryLoad = !rangeView && complete
-      ? complete.loaded
-      : usesStaticContractFastPath(range, staticDeployment, env ? generatedNowMs : Date.now(), tz)
-        ? fetchContractWithMetadata(undefined, serverBaseUrl, undefined, { retries: 0, signal: stop.signal })
-        : fetchRangeContractWithMetadata(range, serverBaseUrl, { retries: 0, signal: stop.signal }, rangeView);
-    completeLoadRef.current = rangeView ? complete : { key: completeKey, loaded: primaryLoad, stop };
-    if (rangeView && complete) {
-      // A complete env clears `rangeView`, so this effect runs again and finishes the
-      // load with the same answer. If the request failed, the next page asks again.
-      complete.loaded.then((loaded) => {
-        if (cancelled || fileEnvAuthoritativeRef.current || completeLoadRef.current !== complete) return;
-        setEnv(loaded.env);
-        setEnvAuthority("server");
-      }, () => {
-        if (completeLoadRef.current === complete) completeLoadRef.current = null;
-      });
-    }
+    const stop = new AbortController();
+    const primaryLoad = usesStaticContractFastPath(range, staticDeployment, env ? generatedNowMs : Date.now(), tz)
+      ? fetchContractWithMetadata(undefined, serverBaseUrl, undefined, { retries: 0, signal: stop.signal })
+      : fetchRangeContractWithMetadata(range, serverBaseUrl, { retries: 0, signal: stop.signal }, rangeView);
     primaryLoad
       .then((loaded) => {
         if (cancelled) return;
@@ -1053,8 +1029,9 @@ export function App() {
       });
     return () => {
       cancelled = true;
-      // Only a complete answer can still be used by another page.
-      if (rangeView) stop.abort();
+      // Nothing waits for this answer any more. On a phone it would still compete with
+      // the next request for the network and the CPU.
+      stop.abort();
       if (initRetryTimerRef.current) {
         clearTimeout(initRetryTimerRef.current);
         initRetryTimerRef.current = null;
@@ -1802,7 +1779,7 @@ export function App() {
   if (route.page === "debug") {
     return withProviderLinks(
       <div className="app app-wide">
-        <DebugPage serverBaseUrl={serverBaseUrl} env={env} contractMeta={contractMeta} tab={debugTab} onTab={setDebugTab} onRefreshData={reloadData} onClose={toggleDebug} />
+        <DebugPage serverBaseUrl={serverBaseUrl} env={env} contractMeta={contractMeta} pageOpenTimes={pageOpenTimes} tab={debugTab} onTab={setDebugTab} onRefreshData={reloadData} onClose={toggleDebug} />
       </div>
     );
   }
@@ -2405,6 +2382,8 @@ export function App() {
           lens={itemFacetFields(itemFacetState)}
         />
       )}
+      {/* The graph draws in several steps after its own lazy load, so it is not timed. */}
+      {page === "graph" ? null : <PageDrawn page={page} onDrawn={onPageDrawn} />}
     </div>
   );
 }

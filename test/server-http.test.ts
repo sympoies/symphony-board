@@ -49,6 +49,16 @@ test("sendJsonMaybeGzip reports the identity byte length when the client does no
   assert.equal(out.headers["X-Encoded-Length"], String(Buffer.byteLength(text)));
 });
 
+// Without a length, Node sends the body chunked and a proxy passes it on in its own
+// 8 KB pieces. The Android app needs one round trip per piece (#977).
+test("sendJsonMaybeGzip sends Content-Length, so a proxy does not cut the body into small chunks", () => {
+  for (const accept of ["gzip", undefined]) {
+    const { res, out } = fakeRes();
+    sendJsonMaybeGzip(res, 200, { hello: "wörld" }, accept);
+    assert.equal(out.headers["Content-Length"], String(Buffer.byteLength(out.body!)), String(accept));
+  }
+});
+
 test("sendJsonMaybeGzip honors an explicit gzip quality refusal", () => {
   for (const header of ["gzip;q=0", "br, gzip; q=0"]) {
     const { res, out } = fakeRes();

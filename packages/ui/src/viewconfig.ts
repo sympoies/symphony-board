@@ -515,14 +515,15 @@ export function pageNeedsFullRange(page: string): boolean {
 // or a slim view.
 export type LoadedRangeView = null | "full" | RangeViewDTO;
 
-// The `/api/range` projection to request. The Commits page alone asks for the
-// slim `commits` view, because a long range's non-commit rows dominate the
-// payload and are never read there (#870). `fullLatched` is set once any page
-// that needs the complete shape has been opened. A complete env that is already
-// loaded is kept rather than replaced by a slimmer one, and a page that reads
-// neither shape (Live, Settings) keeps whatever is loaded, so passing through either
-// forces no reload. Only a dynamic range projection has views: the static
-// contract.json fast-path does not, so it never asks.
+// The `/api/range` projection to request. A page that does not need the complete
+// range asks for the slim `commits` view: a long range's non-commit rows dominate the
+// payload, and Commits never reads them (#870). Live and Settings read no range rows
+// at all. They ask for the slim view too, so that opening Commits next finds its
+// request already running and nothing larger in front of it (#977). `fullLatched` is
+// set once any page that needs the complete shape has been opened. A loaded env is
+// never replaced by a slimmer one, and passing through Live or Settings forces no
+// reload. Only a dynamic range projection has views: the static contract.json
+// fast-path does not, so it never asks.
 export function rangeViewFor(
   page: string,
   fullLatched: boolean,
@@ -530,7 +531,7 @@ export function rangeViewFor(
   loaded: LoadedRangeView = null,
 ): RangeViewDTO | undefined {
   if (!projectsRange || fullLatched || pageNeedsFullRange(page) || loaded === "full") return undefined;
-  return page === "commits" ? "commits" : (loaded ?? undefined);
+  return "commits";
 }
 
 // The default board-data toggle for a client kind when nothing is stored. Range

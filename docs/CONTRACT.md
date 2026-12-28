@@ -330,7 +330,8 @@ Counts for `edge_endpoint_items` and `activity_target_items` are per reason when
 
 `GET /api/range` returns the same `ContractEnvelope` shape with `range_query` set to `{ kind: "time_range", timezone, from, to }` (inclusive UTC timestamps expanded at `timezone`'s day boundaries). Static `emit` **never** emits `range_query`. The handler validates the query and opens the configured canonical store read-only.
 
-The Commits page adds `&view=commits` to the date query (`4.11.0`). The response
+The UI adds `&view=commits` to the date query (`4.11.0`) until a page that needs
+the complete range is opened. The response
 sets `range_query.view` to `"commits"`, keeps only commit activities and the
 items named by their `details.change_request.ref` without `body`, and returns
 empty `edges[]` and `review_threads[]`. Window metadata, item reasons and
