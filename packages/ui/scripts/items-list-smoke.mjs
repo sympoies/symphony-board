@@ -7,6 +7,7 @@ import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { platform } from "node:os";
 import { dirname, join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inflateSync } from "node:zlib";
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
 const fixture = JSON.parse(await readFile(join(dist, "contract.json"), "utf8"));
@@ -60,6 +61,54 @@ const chrome = spawn(chromeBin, ["--headless=new", "--disable-gpu", "--no-sandbo
   `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], {
   env: { ...process.env, TMPDIR: profile, TMP: profile, TEMP: profile }, stdio: ["ignore", "ignore", "inherit"],
 });
+// Chrome's screencast frames: 8-bit RGB or RGBA, not interlaced.
+const decodePng = png => {
+  let width, height, channels;
+  const data = [];
+  for (let at = 8; at < png.length;) {
+    const length = png.readUInt32BE(at);
+    const type = png.toString("latin1", at + 4, at + 8);
+    const chunk = png.subarray(at + 8, at + 8 + length);
+    if (type === "IHDR") [width, height, channels] = [chunk.readUInt32BE(0), chunk.readUInt32BE(4), chunk[9] === 6 ? 4 : 3];
+    if (type === "IDAT") data.push(chunk);
+    at += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(data));
+  const stride = width * channels;
+  const pixels = Buffer.alloc(stride * height);
+  for (let y = 0, from = 0; y < height; y++) {
+    const filter = raw[from++];
+    for (let at = y * stride, x = 0; x < stride; x++, at++, from++) {
+      const left = x >= channels ? pixels[at - channels] : 0;
+      const up = y ? pixels[at - stride] : 0;
+      let predicted = 0;
+      if (filter === 1) predicted = left;
+      else if (filter === 2) predicted = up;
+      else if (filter === 3) predicted = (left + up) >> 1;
+      else if (filter === 4) {
+        const corner = y && x >= channels ? pixels[at - stride - channels] : 0;
+        const [dl, du, dc] = [Math.abs(up - corner), Math.abs(left - corner), Math.abs(left + up - 2 * corner)];
+        predicted = dl <= du && dl <= dc ? left : du <= dc ? up : corner;
+      }
+      pixels[at] = raw[from] + predicted;
+    }
+  }
+  return { width, height, channels, pixels };
+};
+// The tallest band, in rows, where the area shows only the page background.
+const bareBand = ({ width, channels, pixels }, area, [red, green, blue]) => {
+  let band = 0, tallest = 0;
+  for (let y = area.top; y < area.bottom; y++) {
+    let bare = true;
+    for (let x = area.left; x < area.right && bare; x += 3) {
+      const at = (y * width + x) * channels;
+      bare = Math.abs(pixels[at] - red) <= 2 && Math.abs(pixels[at + 1] - green) <= 2 && Math.abs(pixels[at + 2] - blue) <= 2;
+    }
+    band = bare ? band + 1 : 0;
+    tallest = Math.max(tallest, band);
+  }
+  return tallest;
+};
 let launchError;
 const exited = new Promise(resolve => {
   chrome.once("error", error => { launchError = error; resolve(); });
@@ -91,6 +140,7 @@ try {
   let seq = 0;
   const pending = new Map();
   const errors = [];
+  let frames = [];
   ws.onmessage = event => {
     const message = JSON.parse(event.data);
     if (message.id) {
@@ -100,6 +150,10 @@ try {
       if (message.error) request.reject(new Error(JSON.stringify(message.error)));
       else request.resolve(message.result);
     } else if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails.text);
+    else if (message.method === "Page.screencastFrame") {
+      frames.push(message.params.data);
+      send("Page.screencastFrameAck", { sessionId: message.params.sessionId }).catch(() => {});
+    }
   };
   const send = (method, params = {}) => {
     const id = ++seq;
@@ -176,6 +230,20 @@ try {
       view = await read();
     }
     assert.deepEqual(walked, all, `${name}: scrolling shows every item once, in order`);
+    if (mobile) {
+      // The page scrolls here, so the list does not clip what sticks out of it.
+      const { below, background } = await evaluate(`(() => {
+        const box = document.querySelector('.items-list').getBoundingClientRect();
+        return {
+          below: { left: Math.ceil(box.left), right: Math.floor(box.right), top: Math.ceil(box.bottom), bottom: innerHeight },
+          background: getComputedStyle(document.body).backgroundColor.match(/\\d+/g).map(Number),
+        };
+      })()`);
+      const shot = await send("Page.captureScreenshot", { format: "png" });
+      const height = below.bottom - below.top;
+      assert.ok(height > 8, `${name}: the end of the list is in view (${height}px below it)`);
+      assert.equal(bareBand(decodePng(Buffer.from(shot.data, "base64")), below, background), height, `${name}: nothing is drawn below the last card`);
+    }
 
     // Every card builds its links with `new URL`, so the calls count drawn cards.
     // Drawing the old ones again on each scroll event leaves a fast fling empty.
@@ -200,7 +268,7 @@ try {
         const page = scroller() === document.scrollingElement;
         const box = page ? { top: 0, bottom: innerHeight } : list().getBoundingClientRect();
         let edge = box.top;
-        for (const el of list().children) {
+        for (const el of list().querySelectorAll('.items-list-spacer, .item-row')) {
           const r = el.getBoundingClientRect();
           if (r.bottom <= edge || r.top >= box.bottom) continue;
           if (r.top - edge > 12) return r.top - edge;
@@ -254,6 +322,54 @@ try {
       assert.deepEqual(moved.seen, before.seen, `${name}: ${change} above keep the cards being read`);
       assert.ok(Math.abs(moved.firstTop - before.firstTop) <= 1, `${name}: ${change} move the first card by ${moved.firstTop - before.firstTop}px`);
     }
+    // The browser scrolls without waiting for the page, so on a slow processor a
+    // fling shows places the page has not painted. The DOM cannot tell: read the
+    // frames the browser presented. A card and an outline differ from the page
+    // background; the gap between two of them is 8px.
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 3, mobile });
+    await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    for (const theme of ["night-owl", "paper"]) {
+      const { area, background } = await evaluate(`(() => {
+        document.documentElement.dataset.theme = "${theme}";
+        const box = document.querySelector('.items-list').getBoundingClientRect();
+        return {
+          area: { left: Math.ceil(box.left) + 16, right: Math.floor(box.right) - 32, top: Math.ceil(Math.max(box.top, 80)), bottom: Math.floor(Math.min(box.bottom, innerHeight)) },
+          background: getComputedStyle(document.body).backgroundColor.match(/\\d+/g).map(Number),
+        };
+      })()`);
+      await scrollTo(20000);
+      frames = [];
+      await send("Emulation.setCPUThrottlingRate", { rate: 6 });
+      await send("Page.startScreencast", { format: "png", maxWidth: width, maxHeight: height });
+      const x = area.left + 100;
+      const reach = (area.bottom - area.top) * 0.6;
+      const reached = [];
+      for (const direction of [-1, 1]) {
+        for (let fling = 0; fling < 9; fling++) {
+          const from = direction < 0 ? area.bottom - 40 : area.top + 40;
+          const sent = [];
+          const touch = (type, touchPoints) => sent.push(send("Input.dispatchTouchEvent", { type, touchPoints }));
+          touch("touchStart", [{ x, y: from }]);
+          for (let move = 1; move <= 5; move++) {
+            await sleep(8);
+            touch("touchMove", [{ x, y: Math.round(from + direction * reach * move / 5) }]);
+          }
+          touch("touchEnd", []);
+          await Promise.all(sent);
+          await sleep(60);
+        }
+        reached.push(await evaluate("scroller().scrollTop"));
+      }
+      await send("Page.stopScreencast");
+      await send("Emulation.setCPUThrottlingRate", { rate: 1 });
+      assert.ok(reached[0] > 25000 && reached[1] < reached[0] - 5000, `${name} ${theme}: the flings move the list (${reached})`);
+      assert.ok(frames.length > 50, `${name} ${theme}: the browser presents the flings (${frames.length} frames)`);
+      const bands = frames.map(data => bareBand(decodePng(Buffer.from(data, "base64")), area, background));
+      const blank = bands.filter(px => px > 24);
+      assert.equal(blank.length, 0, `${name} ${theme}: ${blank.length} of ${bands.length} fling frames show neither card nor outline (up to ${Math.max(...bands)}px)`);
+      console.log(`items-list-smoke: ${name} ${theme}, no blank area in ${bands.length} fling frames`);
+    }
+    await send("Emulation.setTouchEmulationEnabled", { enabled: false });
     console.log(`items-list-smoke: ${name}, ${walked.length} items in order, at most ${MAX_DRAWN} cards drawn`);
   }
   assert.deepEqual(errors, [], "Items must render without runtime exceptions");

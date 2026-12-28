@@ -429,22 +429,24 @@ function ItemsList({ items, selectedId, sort, sourceKind, colorOf, relationCount
       {/* The spacers stand in for the cards that are not rendered. The rows
           stay in normal flow so the browser's scroll anchoring holds the
           reader's place when a card turns out taller than its estimate. */}
-      {heightBefore > 0 ? <div className="items-list-spacer" aria-hidden="true" style={{ height: heightBefore - ITEM_ROW_GAP_PX }} /> : null}
-      {visibleItems.map((item, visibleIndex) => (
-        <ItemRow
-          key={item.id}
-          item={item}
-          position={virtual.start + visibleIndex + 1}
-          count={items.length}
-          selected={item.id === selectedId}
-          accentColor={colorOf(item.source_id, item.project_path)}
-          sourceKind={sourceKind.get(item.source_id)}
-          related={relationCounts.get(item.id) ?? null}
-          lens={lens}
-          isDetailOverlay={isDetailOverlay}
-          onSelect={onSelect}
-        />
-      ))}
+      {heightBefore > 0 ? <div className="items-list-spacer" aria-hidden="true" style={{ height: heightBefore }} /> : null}
+      <div className="items-list-drawn" role="presentation">
+        {visibleItems.map((item, visibleIndex) => (
+          <ItemRow
+            key={item.id}
+            item={item}
+            position={virtual.start + visibleIndex + 1}
+            count={items.length}
+            selected={item.id === selectedId}
+            accentColor={colorOf(item.source_id, item.project_path)}
+            sourceKind={sourceKind.get(item.source_id)}
+            related={relationCounts.get(item.id) ?? null}
+            lens={lens}
+            isDetailOverlay={isDetailOverlay}
+            onSelect={onSelect}
+          />
+        ))}
+      </div>
       {heightAfter > 0 ? <div className="items-list-spacer" aria-hidden="true" style={{ height: heightAfter - ITEM_ROW_GAP_PX }} /> : null}
     </div>
   );
