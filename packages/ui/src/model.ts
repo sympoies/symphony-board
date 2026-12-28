@@ -625,6 +625,13 @@ export function sameTimeRange(a: TimeRange | null | undefined, b: TimeRange | nu
   return !!a && !!b && a.from === b.from && a.to === b.to;
 }
 
+// Whether the loaded window holds every day of `selected`. Both are calendar days
+// in the board's time zone (rangeQueryWindow converts the loaded bounds), and
+// date-only strings compare in calendar order.
+export function timeRangeCovers(loaded: TimeRange, selected: TimeRange): boolean {
+  return loaded.from <= selected.from && selected.to <= loaded.to;
+}
+
 export function timeRangeToIso(range: TimeRange, tz: string = DEFAULT_TIMEZONE): { from: string; to: string } {
   return { from: zonedDayStartIso(range.from, tz), to: zonedDayEndIso(range.to, tz) };
 }

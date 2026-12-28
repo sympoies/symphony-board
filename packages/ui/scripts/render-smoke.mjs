@@ -162,7 +162,6 @@ const SMOKE_COMMIT_FILE_PATHS = [
 ];
 // The ones whose client ended the request before the answer.
 const rangeStoppedLog = [];
-let rangeFailOnce = false;
 let rangeFails = false;
 let graphNeighborhoodRequestCount = 0;
 const graphNeighborhoodRequestUrls = [];
@@ -903,8 +902,7 @@ async function handleSmokeRequest(req, res) {
         rangeStoppedLog.push(req.url);
         return;
       }
-      if (rangeFailOnce || rangeFails) {
-        rangeFailOnce = false;
+      if (rangeFails) {
         res.writeHead(500, JSON_HEADERS).end(JSON.stringify({ error: "smoke_range_failed" }));
         return;
       }
@@ -1891,28 +1889,74 @@ try {
   })()`);
   rangeResponseDelayMs = 0;
   await waitHtml("document.querySelector('.activity-page')");
-  rangeFailOnce = true;
-  await send("Runtime.evaluate", {
-    expression: `(() => {
-      const input = document.querySelector('.time-range-controls .date-input');
-      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-      set?.call(input, '2026-04-15');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`,
-  });
-  const rangeFailureRetained = await waitValue(`(() => {
-    const error = document.querySelector('[data-testid="range-load-banner"]');
-    const rows = document.querySelectorAll('.activity-row').length;
-    if (!error) return null;
+  // #983: after a failed range load the loaded data (2026-05-01..2026-06-10 here)
+  // may not hold the selected days. A range it does not cover shows the error and
+  // Retry in place of the page; a range inside it keeps its rows and the banner.
+  const openRange = (page, from, extra = "") => send("Runtime.evaluate", { expression: `location.hash = '#/${page}?${extra}from=${from}&to=2026-06-10'` });
+  const rangeView = (page) => `(() => {
+    const banner = document.querySelector('[data-testid="range-load-banner"]');
     return {
-      error: error.textContent || '',
+      headline: banner?.querySelector('.banner-degraded-msg').textContent || '',
+      retry: banner?.querySelector('button')?.textContent.trim() || '',
       header: !!document.querySelector('.app-header'),
-      tabs: !!document.querySelector('.page-tabs'),
+      tabs: document.querySelectorAll('.page-tabs a.tab').length,
       rangeControls: !!document.querySelector('.time-range-controls'),
-      contentRetained: rows > 0,
+      page: !!document.querySelector('${page === "graph" ? ".graph-list" : `.${page}-page`}'),
+      counts: !!document.querySelector('.count, .empty'),
+      rows: document.querySelectorAll('.item-row, .commit-row, .activity-row').length,
     };
-  })()`);
+  })()`;
+  // The view once the failed load of the range just opened is on screen.
+  const failedRangeView = async (page, requestsBefore) => {
+    await waitValue(`document.querySelector('.page-tabs .tab-on[href^="#/${page}"]') && document.querySelector('[data-testid="range-load-banner"]') ? true : null`);
+    for (let i = 0; requestsBefore !== undefined && i < 100 && rangeRequestLog.length === requestsBefore; i++) await sleep(50);
+    await sleep(300);
+    return (await send("Runtime.evaluate", { expression: rangeView(page), returnByValue: true })).result.value || {};
+  };
+  const setOffline = (offline) => send("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await openRange("items", "2026-05-01");
+  await waitValue("document.querySelectorAll('.items-page .item-row').length === 7 ? true : null");
+  await send("Network.enable");
+  await setOffline(true);
+  const uncoveredOffline = {};
+  for (const page of ["items", "commits", "activity"]) {
+    await openRange(page, "2026-04-15");
+    uncoveredOffline[page] = await failedRangeView(page);
+  }
+  await openRange("items", "2026-06-01");
+  const coveredOffline = await failedRangeView("items");
+  // Back online with a server that still fails, so that Retry is what loads the range.
+  rangeFails = true;
+  await openRange("items", "2026-04-15");
+  let requestsBefore = rangeRequestLog.length;
+  await setOffline(false);
+  const uncoveredServerError = await failedRangeView("items", requestsBefore);
+  // A focused graph item does not use the range, so its page stays.
+  await openRange("graph", "2026-04-15", `focus=${encodeURIComponent(PROGRAM_TRACKER_REF)}&`);
+  const focusedGraphAfterFailure = await failedRangeView("graph");
+  await openRange("items", "2026-04-15");
+  await failedRangeView("items");
+  rangeFails = false;
+  await send("Runtime.evaluate", { expression: "document.querySelector('[data-testid=\"range-load-banner\"] button').click()" });
+  const uncoveredRetriedRows = await waitValue(`(() => {
+    const rows = document.querySelectorAll('.items-page .item-row').length;
+    return rows > 0 && !document.querySelector('[data-testid="range-load-banner"]') ? rows : null;
+  })()`) || 0;
+  // The error belongs to the range that failed: while another range loads after it,
+  // the old rows are visible as in any other range change.
+  rangeFails = true;
+  requestsBefore = rangeRequestLog.length;
+  await openRange("items", "2026-04-01");
+  const uncoveredBeforeNextRange = await failedRangeView("items", requestsBefore);
+  rangeFails = false;
+  rangeResponseDelayMs = 2500;
+  await openRange("items", "2026-03-20");
+  await sleep(500);
+  const nextRangePending = (await send("Runtime.evaluate", { expression: rangeView("items"), returnByValue: true })).result.value || {};
+  await waitValue("document.querySelector('.items-page .item-row') && !document.querySelector('[data-testid=\"range-load-banner\"]') ? true : null");
+  rangeResponseDelayMs = 0;
+  await openRange("activity", "2026-04-15");
+  await waitHtml("document.querySelector('.activity-row')");
   await sleep(150);
   const activityDailyBeforeFileUpload = await activityDailyRequests();
   rangeResponseDelayMs = 700;
@@ -9907,7 +9951,11 @@ try {
     [boardCardChrome.found === true && boardCardChrome.badgeStartsAfterIcon === true && boardCardChrome.titleStartsAfterIcon === true, `board: card SVG kind icon sits in the same fixed rail as list rows (${JSON.stringify(boardCardChrome)})`],
     [sameRangeButtons(boardRangeButtons), `board: shared range quick presets rendered without all (${boardRangeButtons.join(", ")})`],
     [initialRangePending?.header && initialRangePending?.tabs && initialRangePending?.rangeControls && initialRangePending?.contentRetained, `board: a range refetch keeps app chrome + loaded content mounted, no full-screen reload (${JSON.stringify(initialRangePending)})`],
-    [rangeFailureRetained?.header && rangeFailureRetained?.tabs && rangeFailureRetained?.rangeControls && rangeFailureRetained?.contentRetained && /Symphony Board hit an error/.test(rangeFailureRetained.error || ""), `board: a failed range refetch keeps stale content mounted with an inline error (${JSON.stringify(rangeFailureRetained)})`],
+    [Object.values(uncoveredOffline).every((view) => view.headline === "You're offline." && view.retry === "Retry now" && view.header && view.tabs > 1 && view.rangeControls && !view.page && !view.counts && view.rows === 0), `range view: offline, a range that the loaded data does not cover shows the error and Retry, and no counts (${JSON.stringify(uncoveredOffline)})`],
+    [coveredOffline.page && coveredOffline.rows === 6 && coveredOffline.headline.startsWith("You're offline — showing cached data"), `range view: offline, a shorter range inside the loaded data keeps its rows and the banner (${JSON.stringify(coveredOffline)})`],
+    [uncoveredServerError.headline === "Symphony Board hit an error." && !uncoveredServerError.page && uncoveredRetriedRows === 8, `range view: Retry loads the range that was not covered (${uncoveredRetriedRows} rows, ${JSON.stringify(uncoveredServerError)})`],
+    [focusedGraphAfterFailure.page && focusedGraphAfterFailure.retry === "Retry now", `range view: a focused graph item stays after a failed range load (${JSON.stringify(focusedGraphAfterFailure)})`],
+    [!uncoveredBeforeNextRange.page && nextRangePending.page && nextRangePending.rows === 8, `range view: the old rows stay while another range loads after a failed one (${JSON.stringify({ uncoveredBeforeNextRange, nextRangePending })})`],
     [fileAuthorityUpload.input === true && fileAuthorityVisible?.sentinel === true && fileAuthorityAfterPending.sentinel === true && fileAuthorityAfterPending.hasBoardCard === true, `board: uploaded file env stays authoritative over a pending server reload (${JSON.stringify({ fileAuthorityUpload, fileAuthorityVisible, fileAuthorityAfterPending })})`],
     [activityDailyAfterFileUpload === activityDailyBeforeFileUpload, `board: uploaded range contract does not fetch server /api/activity-daily (${activityDailyBeforeFileUpload} -> ${activityDailyAfterFileUpload})`],
     [fileGraphFallback.requestDelta === 0 && fileGraphFallback.labelled === true && fileGraphFallback.hasFocusedList === true, `graph: uploaded local-file focus uses explicit one-hop fallback without an API request (${JSON.stringify(fileGraphFallback)})`],

@@ -61,6 +61,7 @@ import {
   freshnessLabel,
   routeTimeRange,
   sameTimeRange,
+  timeRangeCovers,
   rangeQueryWindow,
   sourceDisplayName,
   configNeedsCredentialSetup,
@@ -271,6 +272,8 @@ export function App() {
   const [graphNeighborhoodStatus, setGraphNeighborhoodStatus] = useState<GraphNeighborhoodStatus>("idle");
   const [graphNeighborhoodMessage, setGraphNeighborhoodMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The range whose load failed last. `error` stays set while a later range loads.
+  const [failedRange, setFailedRange] = useState<TimeRange | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshingData, setRefreshingData] = useState(false);
   // Cold-start init retry: a contract that is briefly unreachable at launch must
@@ -627,7 +630,10 @@ export function App() {
         setError(null);
         loadedContract = true;
       })
-      .catch((err: unknown) => setError((err as Error).message)));
+      .catch((err: unknown) => {
+        setError((err as Error).message);
+        setFailedRange(range);
+      }));
     await Promise.all(pending);
     // The primary env is refreshed above, but the
     // full-history Activity overlay (fullActivityDaily) is fetched by a separate effect
@@ -1027,6 +1033,7 @@ export function App() {
       .catch((err: unknown) => {
         if (cancelled) return;
         setError((err as Error).message);
+        setFailedRange(range);
         if (definitiveConfigError) {
           setRetrying(false);
           setLoading(false);
@@ -1989,10 +1996,20 @@ export function App() {
     );
   }
 
+  // The selected range failed to load and the loaded data lacks some of its days:
+  // its rows and counts would be those of other dates (#983). While a range is still
+  // loading the old rows stay. A focused graph item does not use the range.
+  const failedRangeUncovered =
+    !!error && !!activeRange && !!staticRange &&
+    sameTimeRange(failedRange, activeRange) &&
+    !timeRangeCovers(staticRange, activeRange) &&
+    !(page === "graph" && route.focus != null);
+
   // Degraded-data banner: the inline error means the live range refetch failed.
   // Classify the (string-only) error to a friendly English headline and fold in the
   // age of the cached contract still on screen (freshnessLabel clamps a skewed/future
-  // generated_at to "just now"); a stale slim env is not on screen, so it has none.
+  // generated_at to "just now"); a stale slim env or one that does not cover the
+  // selected range is not on screen, so it has none.
   // The raw message/URL lives only behind the Details disclosure, never inline.
   // Compact strip on the .banner family (not the full-page .state-msg), so it stays a
   // short left-aligned bar instead of a tall centered block. Mirrors the fatal
@@ -2001,7 +2018,7 @@ export function App() {
   const rangeLoadBanner = error && env ? (
     <div className="banner warn banner-degraded" data-testid="range-load-banner">
       <p className="banner-degraded-msg">
-        {formatContractLoadError(classifyContractLoadError(error, online), slimEnvStale ? null : freshnessLabel(env.generated_at))}
+        {formatContractLoadError(classifyContractLoadError(error, online), slimEnvStale || failedRangeUncovered ? null : freshnessLabel(env.generated_at))}
       </p>
       <div className="banner-degraded-actions">
         <button type="button" className="toggle" onClick={retryContractLoad}>
@@ -2135,7 +2152,7 @@ export function App() {
           every non-Settings page shares the date-range control. */}
       {page !== "settings" && (
         <div className="view-chrome" data-page={page}>
-          {page !== "commits" && (
+          {page !== "commits" && !failedRangeUncovered && (
             <Controls
               search={filters.search}
               searchSuspended={page === "graph" && route.focus != null}
@@ -2185,7 +2202,7 @@ export function App() {
         </div>
       )}
       {rangeLoadBanner}
-      {page === "settings" ? (
+      {failedRangeUncovered ? null : page === "settings" ? (
         // Settings is handled by the early return above (so it works without a
         // contract); this branch stays only for completeness of the page switch.
         settingsPageEl
