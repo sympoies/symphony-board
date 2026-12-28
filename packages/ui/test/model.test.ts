@@ -16,6 +16,7 @@ import {
   preferredDefaultTimeRange,
   staticContractTimeRange,
   rangeQueryWindow,
+  timeRangeCovers,
   timeRangeForPreset,
   timeRangeForDays,
   presetBeyondLoadedWindow,
@@ -774,6 +775,25 @@ test("rangeQueryWindow reads the loaded window back from range_query, else null 
   assert.equal(rangeQueryWindow(base as unknown as ContractEnvelope), null, "no range_query -> null");
   assert.equal(rangeQueryWindow({ ...base, range_query: { kind: "time_range", timezone: "UTC", from: 0, to: 0 } } as unknown as ContractEnvelope), null, "non-string bounds -> null");
   assert.equal(rangeQueryWindow({ ...base, range_query: { kind: "time_range", timezone: "UTC", from: "nope", to: "nope" } } as unknown as ContractEnvelope), null, "unparseable bounds -> null");
+});
+
+test("timeRangeCovers compares the loaded window with the selected days in the board's time zone", () => {
+  // The board is at UTC+8, so the first loaded day, June 1, starts on May 31 in UTC.
+  const env = {
+    contract_version: "4.0.0",
+    generated_at: "2026-06-08T12:00:00Z",
+    generator: "t",
+    timezone: "Asia/Taipei",
+    sources: [],
+    items: [],
+    edges: [],
+    range_query: { kind: "time_range", timezone: "Asia/Taipei", from: "2026-05-31T16:00:00.000Z", to: "2026-06-08T15:59:59.999Z" },
+  } as unknown as ContractEnvelope;
+  const loaded = rangeQueryWindow(env)!;
+  assert.equal(timeRangeCovers(loaded, { from: "2026-06-01", to: "2026-06-08" }), true, "the loaded range itself");
+  assert.equal(timeRangeCovers(loaded, { from: "2026-06-03", to: "2026-06-05" }), true, "a shorter range inside it");
+  assert.equal(timeRangeCovers(loaded, { from: "2026-05-31", to: "2026-06-06" }), false, "one day earlier");
+  assert.equal(timeRangeCovers(loaded, { from: "2026-06-08", to: "2026-06-09" }), false, "one day later");
 });
 
 test("date ranges are route-backed and filter inclusive timestamp bounds", () => {
