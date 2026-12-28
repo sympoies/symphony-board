@@ -14,6 +14,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ContractEnvelope } from "@symphony-board/contract";
 import type { ContractLoadMetadata, ContractLoadPhases } from "../contract.ts";
 import { resolveEndpoint } from "../contract.ts";
+import type { PageOpenTime, PageOpenTimes } from "../page-open-times.ts";
 import {
   contractSectionSizes,
   contractSourceHealth,
@@ -229,6 +230,11 @@ function loadPhasesLabel({ waitMs, receiveMs, parseMs }: ContractLoadPhases): st
   return `waiting ${formatLoadDuration(waitMs)}, receiving ${formatLoadDuration(receiveMs)}, parsing ${formatLoadDuration(parseMs)}`;
 }
 
+function pageOpenLabel({ load, drawMs }: PageOpenTime): string {
+  const loaded = load?.phases ? `load: ${loadPhasesLabel(load.phases)}` : "load: from the cache or a file";
+  return `${loaded}; drawing ${formatLoadDuration(drawMs)}`;
+}
+
 function sourceLabel(meta: ContractLoadMetadata | null): string {
   if (!meta) return "unknown";
   return meta.source === "file" ? `file: ${meta.url}` : meta.url;
@@ -311,7 +317,7 @@ function ItemWindowTable({ env }: { env: ContractEnvelope }) {
   );
 }
 
-function ContractDetail({ env, contractMeta }: { env: ContractEnvelope; contractMeta: ContractLoadMetadata | null }) {
+function ContractDetail({ env, contractMeta, pageOpenTimes }: { env: ContractEnvelope; contractMeta: ContractLoadMetadata | null; pageOpenTimes: PageOpenTimes }) {
   const contractCounts = contractTopLevelCounts(env);
   const itemWindow = env.item_window;
   const encodedLabel = encodingLabel(contractMeta);
@@ -368,6 +374,15 @@ function ContractDetail({ env, contractMeta }: { env: ContractEnvelope; contract
       <div className="debug-detail-grid debug-detail-grid-primary">
         <DetailTable title="payload transfer" rows={payloadRows} />
         <DetailTable title="contract metadata" rows={contractRows} />
+        {pageOpenTimes.size > 0 ? (
+          <DetailTable
+            title="first opening of a page"
+            rows={[...pageOpenTimes].map(([page, time]) => ({
+              label: page,
+              value: <>{formatLoadDuration(time.openMs)}<InlineNote>{pageOpenLabel(time)}</InlineNote></>,
+            }))}
+          />
+        ) : null}
         <div className="debug-card debug-card-wide">
           <table className="debug-table">
             <thead>
@@ -406,11 +421,11 @@ function ContractDetail({ env, contractMeta }: { env: ContractEnvelope; contract
   );
 }
 
-export function ContractPanel({ env, contractMeta }: { env: ContractEnvelope | null; contractMeta: ContractLoadMetadata | null }) {
+export function ContractPanel({ env, contractMeta, pageOpenTimes }: { env: ContractEnvelope | null; contractMeta: ContractLoadMetadata | null; pageOpenTimes: PageOpenTimes }) {
   return (
     <section className="debug-section">
       <h3>Contract payload</h3>
-      {!env ? <p className="empty">No contract loaded.</p> : <ContractDetail env={env} contractMeta={contractMeta} />}
+      {!env ? <p className="empty">No contract loaded.</p> : <ContractDetail env={env} contractMeta={contractMeta} pageOpenTimes={pageOpenTimes} />}
     </section>
   );
 }

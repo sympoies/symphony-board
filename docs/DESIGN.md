@@ -276,8 +276,13 @@ Key UI invariants:
   the static pre-gzipped `./contract.json` as a fast-path only when the selected
   range matches the emitted trailing 90-day window. The range picker has a
   device ceiling of **1 year** on desktop/web and **30 days** on Android (no
-  unbounded "all history"). Per-server cold-start caching distinguishes the full range and the slim Commits view;
-  `X-Encoded-Length` preserves compressed transfer size for Diagnostics. Wide
+  unbounded "all history"). The complete range is only
+  requested when a page that needs it is opened; until then Live, Settings and
+  Commits share the slim Commits view, so a cold start on Live does not put the
+  complete download in front of Commits. Per-server cold-start caching distinguishes the full range and the slim Commits view;
+  `X-Encoded-Length` preserves compressed transfer size for Diagnostics, and
+  `Content-Length` keeps a proxy from cutting the body into small chunks, each of
+  which costs the Android app one bridge round trip. Wide
   context (`aggregates`, `repo_stats`, `sources`) stays on `/api/range`, and
   trailing 12-month rhythm reads `/api/activity-daily`.
 - **Static/demo builds** (such as GitHub Pages) lock the range picker to the

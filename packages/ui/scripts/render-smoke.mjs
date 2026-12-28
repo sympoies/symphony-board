@@ -1813,40 +1813,40 @@ try {
     const rows = document.querySelectorAll('.items-page .item-row').length;
     return rows > 0 && !document.querySelector('[data-testid="range-load-banner"]') ? rows : null;
   })()`) || 0;
-  // #977: a cold start on Live asks for the complete range. Opening Commits while
-  // that request runs, and then Items, must use its answer instead of a second one.
-  // First Items is opened before the answer, then after it arrived on Commits.
+  // #977: Live reads no range rows, so a cold start there asks for the slim view.
+  // Commits uses that running request, and only Items asks for the complete range.
   // The dates are in the route because the default range follows the fixture's old
   // `generated_at` as soon as the first answer arrives, which would ask again.
   await send("Runtime.evaluate", { expression: "localStorage.setItem('symphony-board:default-tab','live')" });
-  const sharedRangeLoads = [];
-  const stoppedOldRanges = [];
-  for (const itemsFirst of [true, false]) {
-    // Another end date per round, so the cached answer of the last round is not shown.
-    const range = `from=2026-06-01&to=2026-06-${itemsFirst ? "10" : "09"}`;
-    const openPage = (page) => send("Runtime.evaluate", { expression: `location.hash = '#/${page}?${range}'` });
-    const nextRequest = async (count) => {
-      for (let i = 0; i < 100 && rangeRequestLog.length === count; i++) await sleep(50);
-    };
-    let urlsBefore = rangeRequestLog.length;
-    rangeResponseDelayMs = 4000;
-    await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/?shared-range=${itemsFirst}` });
-    await nextRequest(urlsBefore);
-    urlsBefore = rangeRequestLog.length;
-    const oldRangeUrl = rangeRequestLog.at(-1);
-    const stoppedBefore = rangeStoppedLog.length;
-    await openPage("live");
-    await nextRequest(urlsBefore);
-    rangeResponseDelayMs = 0;
-    await openPage("commits");
-    await waitHtml("document.querySelector('.commits-page .commit-row')");
-    if (!itemsFirst) await sleep(4500);
-    await openPage("items");
-    await waitHtml("document.querySelector('.items-page .item-row')");
-    const stopped = rangeStoppedLog.slice(stoppedBefore);
-    stoppedOldRanges.push(stopped.includes(oldRangeUrl) && !stopped.some((url) => url.includes(range)));
-    sharedRangeLoads.push(rangeRequestLog.slice(urlsBefore).map((url) => (url.includes("view=commits") ? "commits" : "complete")));
-  }
+  const firstRange = "from=2026-06-01&to=2026-06-10";
+  const openPage = (page) => send("Runtime.evaluate", { expression: `location.hash = '#/${page}?${firstRange}'` });
+  const nextRequest = async (count) => {
+    for (let i = 0; i < 100 && rangeRequestLog.length === count; i++) await sleep(50);
+  };
+  const viewsSince = (count) => rangeRequestLog.slice(count).map((url) => (url.includes("view=commits") ? "commits" : "complete"));
+  let urlsBefore = rangeRequestLog.length;
+  rangeResponseDelayMs = 2000;
+  await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/?first-range=1` });
+  await nextRequest(urlsBefore);
+  urlsBefore = rangeRequestLog.length;
+  const oldRangeUrl = rangeRequestLog.at(-1);
+  const stoppedBefore = rangeStoppedLog.length;
+  await openPage("live");
+  await nextRequest(urlsBefore);
+  await openPage("commits");
+  await waitHtml("document.querySelector('.commits-page .commit-row')");
+  const viewsForCommits = viewsSince(urlsBefore);
+  rangeResponseDelayMs = 0;
+  await openPage("items");
+  await waitHtml("document.querySelector('.items-page .item-row')");
+  const viewsForItems = viewsSince(urlsBefore);
+  await send("Runtime.evaluate", { expression: "location.hash = '#/debug?tab=contract'" });
+  const pageOpenRows = await waitValue(`(() => {
+    const table = [...document.querySelectorAll('.debug-table')].find((el) => el.textContent.includes('first opening of a page'));
+    return table ? [...table.querySelectorAll('tbody tr')].map((row) => row.textContent) : null;
+  })()`) || [];
+  const stoppedUrls = rangeStoppedLog.slice(stoppedBefore);
+  const stoppedOldRange = stoppedUrls.includes(oldRangeUrl) && !stoppedUrls.some((url) => url.includes(firstRange));
   // Back to the Live landing the rest of the run expects.
   await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/` });
   await waitHtml("document.querySelector('.live-page') && document.querySelector('.tab-live.tab-on')");
@@ -9320,9 +9320,11 @@ try {
     [commitsWhileLoading.hash === "#/commits" && commitsWhileLoading.rows > 0 && commitsWhileLoading.loadingView === false, `range view: Commits shows its loaded rows while the complete env loads (${JSON.stringify(commitsWhileLoading)})`],
     [backToCommitsUrls.length === 0, `range view: returning to Commits keeps the complete env without a new request (${JSON.stringify(backToCommitsUrls)})`],
     [Object.values(failedCompletePages).every((view) => view.retry === "Retry now" && view.tabs > 1 && view.page === false && view.counts === false && !view.headline.includes("cached data")), `range view: a failed complete request shows the error and Retry instead of slim counts (${JSON.stringify(failedCompletePages)})`],
-    [sharedRangeLoads.every((views) => JSON.stringify(views) === '["complete","commits"]'), `range view: Items uses the complete request that the Live landing started (${JSON.stringify(sharedRangeLoads)})`],
+    [JSON.stringify(viewsForCommits) === '["commits"]', `range view: from a cold start on Live, Commits waits for one slim request only (${JSON.stringify(viewsForCommits)})`],
+    [JSON.stringify(viewsForItems) === '["commits","complete"]', `range view: Items asks for the complete range once (${JSON.stringify(viewsForItems)})`],
+    [["commits", "items"].every((page) => pageOpenRows.some((row) => row.startsWith(page) && /waiting .+receiving .+parsing .+drawing \d/.test(row))), `debug: Diagnostics shows the opening and drawing time of Commits and Items (${JSON.stringify(pageOpenRows)})`],
     [reconnectRequests === 1, `settings: Connect to the same server loads the data again (${reconnectRequests} requests)`],
-    [stoppedOldRanges.length === 2 && stoppedOldRanges.every(Boolean), `range view: choosing another range ends the request for the old one, and none for the new one (${JSON.stringify(stoppedOldRanges)})`],
+[stoppedOldRange, `range view: choosing another range ends the request for the old one, and none for the new one (${JSON.stringify(stoppedUrls)})`],
     [commitsAfterFailure > 0, `range view: Commits keeps its rows after a failed complete request (${commitsAfterFailure})`],
     [retriedItems === slimItemsRows, `range view: Retry loads the complete range and opens Items (${retriedItems} of ${slimItemsRows} rows)`],
     ...commitsLinkDecoration.map((result, index) => {
