@@ -615,6 +615,10 @@ export function App() {
     pending.push(primaryLoad
       .then((loaded) => {
         if (fileEnvAuthoritativeRef.current) return;
+        loadedContract = true;
+        // A page that needs the complete range was opened after this request started.
+        // Its own request is newer, and a slim answer must not replace that range.
+        if (loaded.env.range_query?.view && fullRangeLatchRef.current) return;
         setEnv(loaded.env);
         setEnvAuthority("server");
         setContractMeta(loaded.meta);
@@ -622,7 +626,6 @@ export function App() {
         // Refresh the cold-start cache keyed by the loaded range (#488).
         void saveCachedContract(serverBaseUrl, loaded.env, { range, bytes: loaded.meta.bytes });
         setError(null);
-        loadedContract = true;
       })
       .catch((err: unknown) => {
         setError((err as Error).message);

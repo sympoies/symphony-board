@@ -1847,6 +1847,58 @@ try {
   })()`) || [];
   const stoppedUrls = rangeStoppedLog.slice(stoppedBefore);
   const stoppedOldRange = stoppedUrls.includes(oldRangeUrl) && !stoppedUrls.some((url) => url.includes(firstRange));
+  // The same on Items, where the old request is a complete one.
+  const completeStoppedBefore = rangeStoppedLog.length;
+  const completeUrls = [];
+  rangeResponseDelayMs = 1500;
+  for (const from of ["2026-05-20", "2026-05-10"]) {
+    await send("Runtime.evaluate", { expression: `location.hash = '#/items?from=${from}&to=2026-06-10'` });
+    let url;
+    for (let i = 0; i < 100 && !url; i++) {
+      await sleep(50);
+      url = rangeRequestLog.slice(urlsBefore).find((entry) => entry.includes(`from=${from}`));
+    }
+    completeUrls.push(url ?? "");
+  }
+  await sleep(rangeResponseDelayMs + 500);
+  const completeStopped = rangeStoppedLog.slice(completeStoppedBefore);
+  const stoppedOldComplete =
+    completeUrls.every((url) => url && !url.includes("view=")) &&
+    completeStopped.includes(completeUrls[0]) &&
+    !completeStopped.includes(completeUrls[1]);
+  // A refresh on Live asks for the slim view. When its answer arrives after Items has
+  // loaded the complete range, Items must keep its rows. The cache now holds a
+  // complete range, so clear it to start slim again.
+  rangeResponseDelayMs = 0;
+  await send("Storage.clearDataForOrigin", { origin: `http://127.0.0.1:${HTTP_PORT}`, storageTypes: "indexeddb" });
+  await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/?first-range=2#/live?${firstRange}` });
+  await waitHtml("document.querySelector('.live-page')");
+  await openPage("commits");
+  await waitHtml("document.querySelector('.commits-page .commit-row')");
+  await openPage("live");
+  await waitHtml("document.querySelector('.live-page') && document.querySelector('.brand-refresh:not([disabled])')");
+  urlsBefore = rangeRequestLog.length;
+  rangeResponseDelayMs = 2500;
+  await send("Runtime.evaluate", { expression: "document.querySelector('.brand-refresh').click()" });
+  await nextRequest(urlsBefore);
+  rangeResponseDelayMs = 0;
+  await openPage("items");
+  const rowsBeforeLateSlim = await waitValue("document.querySelectorAll('.items-page .item-row').length || null") || 0;
+  const refreshRunning = (await send("Runtime.evaluate", { expression: "!!document.querySelector('.brand-refresh[disabled]')", returnByValue: true })).result.value;
+  await waitValue("document.querySelector('.brand-refresh:not([disabled])') ? true : null");
+  await sleep(300);
+  const lateSlim = {
+    views: viewsSince(urlsBefore),
+    refreshRunning,
+    rowsBefore: rowsBeforeLateSlim,
+    ...(await send("Runtime.evaluate", {
+      expression: `({
+        rowsAfter: document.querySelectorAll('.items-page .item-row').length,
+        loadingView: !!document.querySelector('.state-msg'),
+      })`,
+      returnByValue: true,
+    })).result.value,
+  };
   // Back to the Live landing the rest of the run expects.
   await send("Page.navigate", { url: `http://127.0.0.1:${HTTP_PORT}/` });
   await waitHtml("document.querySelector('.live-page') && document.querySelector('.tab-live.tab-on')");
@@ -9325,6 +9377,8 @@ try {
     [["commits", "items"].every((page) => pageOpenRows.some((row) => row.startsWith(page) && /waiting .+receiving .+parsing .+drawing \d/.test(row))), `debug: Diagnostics shows the opening and drawing time of Commits and Items (${JSON.stringify(pageOpenRows)})`],
     [reconnectRequests === 1, `settings: Connect to the same server loads the data again (${reconnectRequests} requests)`],
 [stoppedOldRange, `range view: choosing another range ends the request for the old one, and none for the new one (${JSON.stringify(stoppedUrls)})`],
+    [stoppedOldComplete, `range view: on Items, choosing another range ends the old complete request, and not the new one (${JSON.stringify({ completeUrls, completeStopped })})`],
+    [JSON.stringify(lateSlim.views) === '["commits","complete"]' && lateSlim.refreshRunning && lateSlim.rowsBefore > 0 && lateSlim.rowsAfter === lateSlim.rowsBefore && !lateSlim.loadingView, `range view: a late slim refresh from Live does not replace the complete range on Items (${JSON.stringify(lateSlim)})`],
     [commitsAfterFailure > 0, `range view: Commits keeps its rows after a failed complete request (${commitsAfterFailure})`],
     [retriedItems === slimItemsRows, `range view: Retry loads the complete range and opens Items (${retriedItems} of ${slimItemsRows} rows)`],
     ...commitsLinkDecoration.map((result, index) => {
