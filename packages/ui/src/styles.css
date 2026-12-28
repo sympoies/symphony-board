@@ -1273,7 +1273,7 @@ a.rf-node-title:hover { color: var(--accent); }
 .items-list {
   display: flex;
   flex-direction: column;
-  isolation: isolate;
+  contain: paint;
   min-width: 0;
   height: var(--content-pane-height, calc(100dvh - 280px));
   max-height: var(--content-pane-height, calc(100dvh - 280px));
@@ -1298,7 +1298,8 @@ a.rf-node-title:hover { color: var(--accent); }
    viewport behind the list, so it is always painted. The list covers it wherever
    it is painted itself, except for the last pixel column of a spacer: without
    that, Chrome takes the list as opaque and fills its unpainted parts with the
-   page background instead of leaving them see-through. */
+   page background instead of leaving them see-through. At the end of the list
+   the copy reaches past the last card; the list's `contain: paint` clips it. */
 .items-list:has(> .items-list-spacer)::before {
   content: "";
   position: sticky;

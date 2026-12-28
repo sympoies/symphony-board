@@ -230,6 +230,20 @@ try {
       view = await read();
     }
     assert.deepEqual(walked, all, `${name}: scrolling shows every item once, in order`);
+    if (mobile) {
+      // The page scrolls here, so the list does not clip what sticks out of it.
+      const { below, background } = await evaluate(`(() => {
+        const box = document.querySelector('.items-list').getBoundingClientRect();
+        return {
+          below: { left: Math.ceil(box.left), right: Math.floor(box.right), top: Math.ceil(box.bottom), bottom: innerHeight },
+          background: getComputedStyle(document.body).backgroundColor.match(/\\d+/g).map(Number),
+        };
+      })()`);
+      const shot = await send("Page.captureScreenshot", { format: "png" });
+      const height = below.bottom - below.top;
+      assert.ok(height > 8, `${name}: the end of the list is in view (${height}px below it)`);
+      assert.equal(bareBand(decodePng(Buffer.from(shot.data, "base64")), below, background), height, `${name}: nothing is drawn below the last card`);
+    }
 
     // Every card builds its links with `new URL`, so the calls count drawn cards.
     // Drawing the old ones again on each scroll event leaves a fast fling empty.
