@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 // The tracked sample contract is dated; pin its range instead of using the clock.
 const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
-const contract = await readFile(join(dist, "contract.json"), "utf8");
+let contract = await readFile(join(dist, "contract.json"), "utf8");
 
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, "http://localhost").pathname;
@@ -132,6 +132,41 @@ try {
     if (result.hits.length) failures.push(`${width}px: ${JSON.stringify(result.hits.slice(0, 3))}`);
   }
   assert.deepEqual(failures, [], "Commits columns must never overlap while the page scrolls");
+  // Sample from the switch itself. Waiting for the list selector first can
+  // skip the frame before ResizeObserver reports the wrapped card heights.
+  const fixture = JSON.parse(contract);
+  const commit = fixture.activities.find(a => a.kind === "commit");
+  const title = "Keep the selected repository visible when switching between the activity and commits pages";
+  fixture.activities = Array.from({ length: 32 }, (_, i) => ({
+    ...commit, external_id: `commit:sample-${i}`, title,
+    details: { ...commit.details, message: title, branches: ["feature/selected-repository"] },
+  }));
+  contract = JSON.stringify(fixture);
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/index.html#/activity?from=2026-03-12&to=2026-06-10` });
+  const deadline = Date.now() + 10000;
+  while (!(await evaluate("!!document.querySelector('.activity-list')")) && Date.now() < deadline) await sleep(50);
+  assert.ok(await evaluate("!!document.querySelector('.activity-list')"), "Activity must render before switching");
+  await send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  const sample = await evaluate(`(async () => {
+    const start = performance.now();
+    location.hash = '#/commits?from=2026-03-12&to=2026-06-10';
+    const gaps = [];
+    let firstMs, wrapped;
+    while (gaps.length < 10 && performance.now() - start < 5000) {
+      await new Promise(requestAnimationFrame);
+      const boxes = [...document.querySelectorAll('.commit-row-body')].map(el => el.getBoundingClientRect());
+      if (boxes.length < 2) continue;
+      firstMs ??= Math.round(performance.now() - start);
+      const link = document.querySelector('.commit-message-link');
+      wrapped = link.offsetHeight > parseFloat(getComputedStyle(link).lineHeight);
+      gaps.push(Math.min(...boxes.slice(1).map((box, i) => box.top - boxes[i].bottom)));
+    }
+    return { firstMs, wrapped, gaps };
+  })()`);
+  console.log("Commits switch at 390px", JSON.stringify(sample));
+  assert.ok(sample.wrapped && sample.gaps.length === 10, "sample ten frames with wrapped titles");
+  assert.ok(sample.gaps.every(gap => gap >= 0), "wrapped commit rows must never overlap after switching");
   assert.deepEqual(errors, [], "Commits must render without runtime exceptions");
 } finally {
   ws?.close();

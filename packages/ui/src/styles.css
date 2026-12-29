@@ -3291,11 +3291,11 @@ a.rf-node-title:hover { color: var(--accent); }
   min-height: 100%;
 }
 .commit-row {
-  position: absolute; left: 0; right: 0;
-  height: var(--commit-row-height);
-  box-sizing: border-box;
-  padding-top: 0;
+  position: relative;
+  min-height: var(--commit-row-height);
+  padding-bottom: 8px; /* COMMIT_ROW_GAP_PX */
 }
+.commit-list[data-row-layout="stacked"] .commit-row { min-height: 0; }
 .commit-row-has-date { padding-top: 22px; }
 .commit-date-slot {
   position: absolute; top: 0; left: 0; right: 0;

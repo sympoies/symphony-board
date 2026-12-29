@@ -263,7 +263,12 @@ function CommitTimeline({
         } as CSSProperties
       }
     >
-      <div className="commit-virtual-space" style={{ height: `${virtual.totalHeightPx}px` }}>
+      {/* Offset the window once. Its rows flow at their natural heights even
+          before the observer has measured a wrapped title. */}
+      <div
+        className="commit-virtual-space"
+        style={{ height: virtual.totalHeightPx, paddingTop: visibleRows[0]?.offset }}
+      >
         {visibleRows.map((row) => {
           const { commit, index, showDate, body, expanded } = row;
           const sha = commitSha(commit);
@@ -309,7 +314,6 @@ function CommitTimeline({
                 {
                   "--commit-row-height": `${row.height}px`,
                   "--repo-color": accentColor ?? undefined,
-                  transform: `translateY(${row.offset}px)`,
                 } as CSSProperties
               }
             >
