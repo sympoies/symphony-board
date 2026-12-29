@@ -363,6 +363,9 @@ export function App() {
       setFilters((prev) => applyRouteSearch(prev, parseHashRoute(h)));
     };
     window.addEventListener("hashchange", onHash);
+    // A navigation during startup can dispatch hashchange before this effect.
+    // Reconcile after subscribing so the tab and search match the preserved URL.
+    if (readHash() !== initialStartupHash) onHash();
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 

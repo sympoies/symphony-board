@@ -383,6 +383,37 @@ try {
   }
   assert.deepEqual(errors, [], "rankings render without runtime errors");
   assert.deepEqual(failures, [], "every truncated ranking panel must render the shared Show all N control");
+
+  // Separate from the same-hash retry above. React inserts the first root
+  // child after rendering App and before running its layout or passive effects.
+  // Navigate synchronously at that boundary, without delaying the bundle.
+  await evaluate(() => { localStorage.removeItem("symphony-board:live-tab-enabled"); });
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `
+    const append = Node.prototype.appendChild;
+    Node.prototype.appendChild = function (child) {
+      const result = append.call(this, child);
+      if (this === document.getElementById("root")) {
+        Node.prototype.appendChild = append;
+        window.startupFrom = location.hash;
+        location.hash = "#/commits";
+      }
+      return result;
+    };
+  ` });
+  await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?startup#/items` });
+  let startup;
+  for (let n = 0; n < 100; n++) {
+    startup = await evaluate(() => ({
+      from: window.startupFrom,
+      hash: location.hash,
+      tab: document.querySelector(".page-tabs .tab-on")?.hash.split("?")[0],
+    }));
+    if (startup.from && startup.tab === startup.hash) break;
+    await sleep(100);
+  }
+  assert.deepEqual(startup, { from: "#/items", hash: "#/commits", tab: "#/commits" },
+    "App must preserve a distinct destination during startup");
+  console.log("startup navigation PASS", startup);
 } finally {
   ws?.close();
   chrome.kill();
