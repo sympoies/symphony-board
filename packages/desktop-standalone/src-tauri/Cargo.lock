@@ -3329,7 +3329,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-board-desktop-standalone"
-version = "1.27.24"
+version = "1.27.25"
 dependencies = [
  "symphony-board-desktop-updater",
  "tauri",

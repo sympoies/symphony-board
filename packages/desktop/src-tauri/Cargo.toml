@@ -1,6 +1,6 @@
 [package]
 name = "symphony-board-desktop"
-version = "1.27.24"
+version = "1.27.25"
 description = "macOS desktop shell for symphony-board"
 authors = ["sympoies"]
 edition = "2021"
