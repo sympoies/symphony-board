@@ -158,13 +158,25 @@ try {
   };
   await send("Runtime.enable");
   await send("Page.enable");
+  // Wait until the app has mounted (.app renders only after the mount
+  // normalization layout effect has flushed, which happens before first
+  // paint). A fixed sleep is not enough on a slow first load: setting the
+  // destination hash before mount can be a no-op against the restored URL,
+  // and the normalization then writes the default tab over it.
+  const settleStartup = async () => {
+    for (let n = 0; n < 100; n++) {
+      if (await evaluate(() => !!document.querySelector(".app"))) return;
+      await sleep(100);
+    }
+    assert.fail(`startup must render: ${await evaluate(() => location.hash + " " + document.body.innerText.slice(0, 200))} errors=${JSON.stringify(errors)}`);
+  };
   const failures = [];
   // A caller may retain the broken base screenshots before asserting RED.
   for (const [page, widths] of [["commits", [1512, 412, 1399, 1400, 2479, 2480]], ["activity", [1512, 2480]]]) {
     for (const width of widths) {
       await send("Emulation.setDeviceMetricsOverride", { width, height: 945, deviceScaleFactor: 1, mobile: false });
       await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#/${page}` });
-      await sleep(300);
+      await settleStartup();
       await evaluate(page => { location.hash = `#/${page}`; }, page);
       let ready = false;
       for (let n = 0; n < 100 && !ready; n++) {
@@ -309,6 +321,7 @@ try {
   }
   // Audit consumers outside the two rails, including lists with lower caps.
   const navigate = async (page, selector) => {
+    await settleStartup();
     await evaluate(page => { location.hash = `#/${page}`; }, page);
     for (let n = 0; n < 100; n++) {
       if (await evaluate(selector => !!document.querySelector(selector), selector)) return;
@@ -352,7 +365,6 @@ try {
   await send("Emulation.setDeviceMetricsOverride", { width: 1399, height: 945, deviceScaleFactor: 1, mobile: false });
   await evaluate(() => { localStorage.setItem("symphony-board:live-tab-enabled", "true"); });
   await send("Page.reload");
-  await sleep(300);
   await navigate("live", ".live-card-ranked .live-rank-item");
   for (const selector of ['.live-card-ranked:has([aria-label="Top people in the retained Live buffer"])', ".live-card-ranked:has(.live-rank-chart-repos)"]) {
     await checkList(selector, ".live-rank-item", count, 6);
@@ -361,7 +373,6 @@ try {
   fixture.commit_file_stats = fileStats;
   await send("Emulation.setDeviceMetricsOverride", { width: 1512, height: 945, deviceScaleFactor: 1, mobile: false });
   await send("Page.reload");
-  await sleep(300);
   await navigate("commits", ".commit-where .pane-seg-option");
   for (const option of ["files", "dirs", "scopes"]) {
     await evaluate(option => {

@@ -467,6 +467,23 @@ test("startupRedirectHash normalizes only while the URL still shows the mount ha
   assert.equal(startupRedirectHash("", "#/graph?focus=gh%3A1", "#/activity"), null);
 });
 
+test("startup decision chain: a distinct destination set after mount survives the flush", () => {
+  // App wires startupRouteHash (first render) -> startupRedirectHash (mount
+  // flush). Simulate the orderings a slow first load can produce, with the
+  // default tab resolved to #/activity because Live is off.
+  const target = (mountHash: string) => startupRouteHash(mountHash, "activity");
+  // Untouched: the flush normalizes the plain landing to the default tab.
+  assert.equal(startupRedirectHash("#/commits", "#/commits", target("#/commits")), "#/activity");
+  // User navigates to a DIFFERENT page between mount and flush: the old
+  // `readHash() !== target` guard wrote #/activity over it; the chain must not.
+  assert.equal(startupRedirectHash("#/commits", "#/board", target("#/commits")), null);
+  assert.equal(startupRedirectHash("", "#/graph", target("")), null);
+  // A same-hash re-set is indistinguishable from untouched, so normalization
+  // still applies — callers that re-set a destination must wait for the
+  // mount flush to settle first (ranking-controls-smoke waits for .app).
+  assert.equal(startupRedirectHash("#/commits", "#/commits", target("#/commits")), "#/activity");
+});
+
 // The Reviews Recent/Grouped toggle is route-backed (?reviewSort=grouped) so a
 // reload AND a shared link must keep the choice — including a cold start when the
 // configured default tab is not Reviews. Recency is the clean default (no param),
