@@ -117,6 +117,15 @@ export function startupRouteHash(restoredHash: string, defaultTab: Page): string
   return `#/${defaultTab}`;
 }
 
+// The hash the mount normalization may still write, or null when it must not.
+// `mountHash` is the URL hash captured during the first render; `currentHash`
+// is read again when the effect actually runs. The write is only safe while
+// the URL still shows `mountHash` — a hash set after mount (a user navigation
+// or a re-set deep link) is a newer destination and must win.
+export function startupRedirectHash(mountHash: string, currentHash: string, target: string): string | null {
+  return currentHash === mountHash && currentHash !== target ? target : null;
+}
+
 // The Live tab is opt-in (off by default), so the configured default landing tab
 // cannot be Live while it is disabled — a cold start would otherwise resolve to a
 // hidden tab. Fall back to Activity (the next content tab) in that one case; every

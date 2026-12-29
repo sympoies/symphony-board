@@ -90,6 +90,7 @@ import {
   graphFocusPatch,
   clearFiltersHref,
   startupRouteHash,
+  startupRedirectHash,
   resolveDefaultTab,
   liveTabVisible,
   parseDebugTab,
@@ -254,6 +255,11 @@ export function App() {
   const startupHashRef = useRef<string | null>(null);
   if (startupHashRef.current === null) startupHashRef.current = readStartupHash();
   const initialStartupHash = startupHashRef.current;
+  // The raw hash as the host restored it, captured before any navigation can
+  // interleave. The mount normalization below only writes while the URL still
+  // shows this hash, so a destination set after mount is never clobbered.
+  const mountHashRef = useRef<string | null>(null);
+  if (mountHashRef.current === null) mountHashRef.current = readHash();
   const [env, setEnv] = useState<ContractEnvelope | null>(null);
   const withProviderLinks = (children: ReactNode) => <ProviderLinks env={env}>{children}</ProviderLinks>;
   const [envAuthority, setEnvAuthority] = useState<EnvAuthority | null>(null);
@@ -708,7 +714,10 @@ export function App() {
   // old desktop default). Only fires on a confirmed-false probe, so a host that
   // DOES have Live (liveAvailable null -> true) is never bounced.
   useEffect(() => {
-    if (liveAvailable === false && route.page === "live") window.location.hash = "#/activity";
+    // Re-read the hash instead of trusting route.page: this closure can flush
+    // after a navigation has already moved the URL off Live, and writing
+    // #/activity then would clobber the newer destination.
+    if (liveAvailable === false && parseHashRoute(readHash()).page === "live") window.location.hash = "#/activity";
   }, [liveAvailable, route.page]);
   const configState = useConfig(serverBaseUrl);
   const standaloneNeedsCredentialSetup =
@@ -863,9 +872,14 @@ export function App() {
   // rendered page (the hash state already seeded it above). startupRouteHash
   // honors the configured default tab over a restored hash — the web counterpart
   // of the desktop launcher in main.tsx — while preserving debug / graph focus.
-  useEffect(() => {
+  // A layout effect, not a passive one: a deferred passive flush on a slow
+  // first load could run after the destination had already been set again,
+  // clobbering it back to the default tab. startupRedirectHash additionally
+  // only writes while the URL still shows the hash captured at mount.
+  useLayoutEffect(() => {
     const target = startupHashRef.current ?? readStartupHash();
-    if (readHash() !== target) window.location.hash = target;
+    const next = startupRedirectHash(mountHashRef.current ?? readHash(), readHash(), target);
+    if (next !== null) window.location.hash = next;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {

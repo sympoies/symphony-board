@@ -26,6 +26,7 @@ import {
   reviewRepoSearchHref,
   clearFiltersHref,
   startupRouteHash,
+  startupRedirectHash,
   inPageHref,
   graphFocusPatch,
   resolveDefaultTab,
@@ -450,6 +451,20 @@ test("startupRouteHash preserves parameterized shared links and intentional dest
   assert.equal(startupRouteHash("#/activity?preset=1mo", "activity"), "#/activity?preset=1mo");
   assert.equal(startupRouteHash("#/items?istate=open", "items"), "#/items?istate=open");
   assert.equal(startupRouteHash("#/live", "live"), "#/live");
+});
+
+test("startupRedirectHash normalizes only while the URL still shows the mount hash", () => {
+  // Untouched since mount: apply the startup normalization.
+  assert.equal(startupRedirectHash("#/commits", "#/commits", "#/activity"), "#/activity");
+  assert.equal(startupRedirectHash("", "", "#/activity"), "#/activity");
+  // The URL already shows the target: nothing to write.
+  assert.equal(startupRedirectHash("#/activity", "#/activity", "#/activity"), null);
+  assert.equal(startupRedirectHash("#/commits", "#/commits", "#/commits"), null);
+  // A hash set after mount — a user navigation or a deep-link re-set — must
+  // never be overwritten by the startup normalization.
+  assert.equal(startupRedirectHash("#/commits", "#/board", "#/activity"), null);
+  assert.equal(startupRedirectHash("#/activity", "#/commits", "#/live"), null);
+  assert.equal(startupRedirectHash("", "#/graph?focus=gh%3A1", "#/activity"), null);
 });
 
 // The Reviews Recent/Grouped toggle is route-backed (?reviewSort=grouped) so a
