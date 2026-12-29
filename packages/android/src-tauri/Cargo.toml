@@ -17,8 +17,8 @@ tauri = { version = "2", features = [] }
 # The WebView asks for gzip and decodes it (packages/ui/src/runtime.ts), so the
 # body crosses the Android bridge compressed and in few chunks. `unsafe-headers`
 # lets its Accept-Encoding header through. Do not enable `gzip` here: native
-# decoding splits the body into 4 KB chunks, one bridge round trip each (#951).
-tauri-plugin-http = { version = "2", features = ["unsafe-headers"] }
+# decoding sends the much larger uncompressed response over IPC (#951).
+tauri-plugin-http = { path = "../http", features = ["unsafe-headers"] }
 tauri-plugin-opener = "2"
 # Native filesystem cache for the contract: the Android WebView does not reliably
 # persist IndexedDB or hold a ~1.5MB localStorage value, so the cold-start cache
