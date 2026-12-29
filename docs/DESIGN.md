@@ -281,8 +281,9 @@ Key UI invariants:
   Commits share the slim Commits view, so a cold start on Live does not put the
   complete download in front of Commits. Per-server cold-start caching distinguishes the full range and the slim Commits view;
   `X-Encoded-Length` preserves compressed transfer size for Diagnostics, and
-  `Content-Length` keeps a proxy from cutting the body into small chunks, each of
-  which costs the Android app one bridge round trip. Wide
+  `Content-Length` advertises the response size. Proxies may still split the
+  body. Android groups gzip bytes into 256 KiB reads (plus a final partial
+  read) before passing them to the WebView for decompression. Wide
   context (`aggregates`, `repo_stats`, `sources`) stays on `/api/range`, and
   trailing 12-month rhythm reads `/api/activity-daily`.
 - **Static/demo builds** (such as GitHub Pages) lock the range picker to the
