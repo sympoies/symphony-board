@@ -402,7 +402,9 @@ function liveSnapshotMock() {
         "- Lenses: testing, maintainability, security, performance, red-team",
         "- Validation: `pnpm --filter @symphony-board/ui run smoke; pnpm run typecheck && pnpm test`",
         "",
-        "| Item | Disposition | Reason |",
+        // Keep the midpoint swipe outside the two-pixel edge tolerance
+        // even when the browser uses a narrow system font.
+        "| Review item | Disposition | Reason for the decision |",
         "| --- | --- | --- |",
         "| Analytics review/thread call-site coverage gap | fixed-now | Render smoke keeps the review drilldown covered. |",
         "| Reviews repo-breakdown click-through coverage gap | fixed-now | The mobile detail card must scroll without moving navigation. |",
