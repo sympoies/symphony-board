@@ -675,6 +675,50 @@ for (const driver of DRIVERS) {
     await store.close();
   });
 
+  t("project progress and removals commit together across handles", async () => {
+    const { a, b, cleanup } = await driver.openShared();
+    const old = "2026-01-01T00:00:00Z";
+    const now = "2026-02-01T00:00:00Z";
+    try {
+      await a.ensureSource({ sourceId: SOURCE, kind: "github", host: "github.com", displayName: null }, old);
+      for (const projectPath of ["org/first", "org/other"]) {
+        await a.upsertItem(fixtureItem({ projectPath, externalId: projectPath }), "github/1", old);
+        await a.upsertReviewThread(fixtureReviewThread({ projectPath, externalId: projectPath }), old);
+      }
+      const commit = async (tx: Store) => {
+        assert.equal(await tx.softDeleteUnseenItems(SOURCE, now, now, "org/first"), 1);
+        assert.equal(await tx.softDeleteUnseenReviewThreads(SOURCE, now, now, "org/first"), 1);
+        await tx.saveFullSweep('{"done":["org/first"]}');
+      };
+      await assert.rejects(a.transaction(async (tx) => { await commit(tx); throw Error("interrupt"); }), /interrupt/);
+      assert.equal(await b.loadFullSweep(), null);
+      assert.equal((await b.listLiveItems()).length, 2);
+      assert.equal((await b.listLiveReviewThreads()).length, 2);
+      await a.transaction(commit);
+      assert.equal(await b.loadFullSweep(), '{"done":["org/first"]}');
+      assert.deepEqual((await b.listLiveItems()).map(i => i.project_path), ["org/other"]);
+      assert.deepEqual((await b.listLiveReviewThreads()).map(t => t.project_path), ["org/other"]);
+      await a.saveFullSweep(null);
+      assert.equal(await b.loadFullSweep(), null);
+      await a.updateSyncState(SOURCE, now, "ok", null, now);
+      await a.updateSyncState(SOURCE, old, "ok", null, now);
+      assert.equal(await b.getWatermark(SOURCE), now);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  t("only endpoints observed during the sweep refine cross-project edges", async () => {
+    const store = await fresh();
+    const start = "2026-02-01T00:00:00Z";
+    await store.upsertItem(fixtureItem(), "github/1", "2026-01-01T00:00:00Z");
+    await store.upsertEdge(fixtureEdge(), start, start);
+    assert.equal((await store.sweepEdgeChanges(SOURCE, start)).length, 0);
+    await store.upsertItem(fixtureItem(), "github/1", start);
+    assert.deepEqual((await store.sweepEdgeChanges(SOURCE, start)).map(e => [e.from_state, e.to_state]), [["merged", "open"]]);
+    await store.close();
+  });
+
   t("transaction commits on resolve and rolls back on reject", async () => {
     const store = await fresh();
     await store.transaction(async (tx) => {
