@@ -64,6 +64,7 @@ are optional: omit the whole section rather than leaving a placeholder in it.
 
 ## Months
 
+- [2027-01](2027-01.md)
 - [2026-12](2026-12.md)
 - [2026-11](2026-11.md)
 - [2026-10](2026-10.md)
