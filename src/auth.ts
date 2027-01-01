@@ -180,9 +180,11 @@ interface PoolResolution {
 
 const EMPTY_RESOLUTION: PoolResolution = { tokens: [], failureMessage: null };
 
-function appToken(token: AuthToken, app: GitHubAppAuthConfig, strategy: AuthTokenStrategy): AuthToken {
+function appToken(token: AuthToken, app: GitHubAppTokenRequest, strategy: AuthTokenStrategy): AuthToken {
   return {
     ...token,
+    // Pool names and environment labels may alias the same installation.
+    installationKey: new URL(app.restUrl).host + "/" + app.installationId,
     kind: "github_app",
     ...(app.name?.trim() ? { name: app.name.trim() } : {}),
     strategy,
@@ -318,7 +320,7 @@ class DefaultAuthTokenResolver implements AuthTokenResolver {
       const request = githubAppTokenRequest(source, pool.github_app, overlay);
       if (request) {
         try {
-          out.push(appToken(await this.mint({ ...request, strategy: "failover" }), pool.github_app, "failover"));
+          out.push(appToken(await this.mint({ ...request, strategy: "failover" }), request, "failover"));
         } catch (err) {
           failureMessage = warnMintFailure(request.label, err);
         }
@@ -352,7 +354,7 @@ class DefaultAuthTokenResolver implements AuthTokenResolver {
       const request = githubAppTokenRequest(source, app, overlay);
       if (!request) continue;
       try {
-        out.push(appToken(await this.mint({ ...request, strategy }), app, strategy));
+        out.push(appToken(await this.mint({ ...request, strategy }), request, strategy));
       } catch (err) {
         failureMessage = warnMintFailure(request.label, err);
       }

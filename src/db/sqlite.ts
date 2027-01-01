@@ -76,6 +76,7 @@ const MIGRATIONS: Migration[] = [
   { version: 11, file: "0011_sync_run_graphql_requests.sql" },
   { version: 12, file: "0012_sync_run_graphql_cost.sql" },
   { version: 13, file: "0013_commit_files.sql" },
+  { version: 14, file: "0014_full_sweep_progress.sql" },
 ];
 const CURRENT_SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0;
 
@@ -275,7 +276,7 @@ export class SqliteStore implements Store {
     for (const l of labels) ins.run(itemId, l.name, nz(l.scope), nz(l.color));
   }
 
-  async upsertEdge(e: ReconciledEdge, nowIso: string): Promise<void> {
+  async upsertEdge(e: ReconciledEdge, nowIso: string, sweepStart?: string): Promise<void> {
     this.#db
       .prepare(
         `INSERT INTO edge (
@@ -284,11 +285,16 @@ export class SqliteStore implements Store {
          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL)
          ON CONFLICT(type, from_source_id, from_external_id, to_source_id, to_external_id) DO UPDATE SET
            from_state=excluded.from_state, to_state=excluded.to_state, lifecycle=excluded.lifecycle,
-           discovered_from=excluded.discovered_from, last_seen_at=excluded.last_seen_at, deleted_at=NULL`,
+           discovered_from = CASE
+          WHEN edge.last_seen_at >= ? AND edge.deleted_at IS NULL THEN
+            CASE WHEN excluded.discovered_from = 'neither' THEN edge.discovered_from
+                 WHEN edge.discovered_from IN ('from', 'to', 'both') AND edge.discovered_from <> excluded.discovered_from THEN 'both'
+                 ELSE excluded.discovered_from END
+          ELSE excluded.discovered_from END, last_seen_at=excluded.last_seen_at, deleted_at=NULL`,
       )
       .run(
         e.type, e.from.sourceId, e.from.externalId, e.to.sourceId, e.to.externalId,
-        nz(e.fromState), nz(e.toState), nz(e.lifecycle), e.discoveredFrom, nowIso, nowIso,
+        nz(e.fromState), nz(e.toState), nz(e.lifecycle), e.discoveredFrom, nowIso, nowIso, nz(sweepStart),
       );
   }
 
@@ -495,7 +501,8 @@ export class SqliteStore implements Store {
         `INSERT INTO sync_state (source_id, watermark, last_run_at, last_success_at, last_status, last_error)
          VALUES (?,?,?,?,?,?)
          ON CONFLICT(source_id) DO UPDATE SET
-           watermark=COALESCE(excluded.watermark, sync_state.watermark),
+           watermark=CASE WHEN julianday(excluded.watermark) < julianday(sync_state.watermark)
+             THEN sync_state.watermark ELSE COALESCE(excluded.watermark, sync_state.watermark) END,
            last_run_at=excluded.last_run_at,
            last_success_at=COALESCE(excluded.last_success_at, sync_state.last_success_at),
            last_status=excluded.last_status, last_error=excluded.last_error`,
@@ -503,10 +510,10 @@ export class SqliteStore implements Store {
       .run(sourceId, nz(watermark), nowIso, nz(lastSuccess), status, nz(error));
   }
 
-  async softDeleteUnseenItems(sourceId: string, cutoff: string, nowIso: string): Promise<number> {
+  async softDeleteUnseenItems(sourceId: string, cutoff: string, nowIso: string, project?: string): Promise<number> {
     const r = this.#db
-      .prepare(`UPDATE item SET deleted_at=? WHERE source_id=? AND deleted_at IS NULL AND last_seen_at < ?`)
-      .run(nowIso, sourceId, cutoff);
+      .prepare(`UPDATE item SET deleted_at=? WHERE source_id=? AND deleted_at IS NULL AND last_seen_at < ? AND (? IS NULL OR project_path=? COLLATE NOCASE)`)
+      .run(nowIso, sourceId, cutoff, nz(project), nz(project));
     return Number(r.changes);
   }
 
@@ -520,14 +527,40 @@ export class SqliteStore implements Store {
     return Number(r.changes);
   }
 
-  async softDeleteUnseenReviewThreads(sourceId: string, cutoff: string, nowIso: string): Promise<number> {
+  async softDeleteUnseenReviewThreads(sourceId: string, cutoff: string, nowIso: string, project?: string): Promise<number> {
     const r = this.#db
-      .prepare(`UPDATE review_thread SET deleted_at=? WHERE source_id=? AND deleted_at IS NULL AND last_seen_at < ?`)
-      .run(nowIso, sourceId, cutoff);
+      .prepare(`UPDATE review_thread SET deleted_at=? WHERE source_id=? AND deleted_at IS NULL AND last_seen_at < ? AND (? IS NULL OR project_path=? COLLATE NOCASE)`)
+      .run(nowIso, sourceId, cutoff, nz(project), nz(project));
     return Number(r.changes);
   }
 
   // ---- read paths ----------------------------------------------------------
+
+  async sweepEdgeChanges(sourceId: string, since: string): Promise<EdgeRow[]> {
+    const rows = this.#db.prepare(`
+      SELECT e.type, e.from_source_id, e.from_external_id, e.to_source_id, e.to_external_id,
+             COALESCE(f.state, e.from_state) AS from_state, COALESCE(t.state, e.to_state) AS to_state, e.lifecycle
+      FROM edge e
+      LEFT JOIN item f ON f.source_id=e.from_source_id AND f.external_id=e.from_external_id
+        AND f.deleted_at IS NULL AND f.last_seen_at >= ?
+      LEFT JOIN item t ON t.source_id=e.to_source_id AND t.external_id=e.to_external_id
+        AND t.deleted_at IS NULL AND t.last_seen_at >= ?
+      WHERE e.deleted_at IS NULL AND e.from_source_id=? AND e.to_source_id=? AND e.last_seen_at >= ?
+        AND ((f.state IS NOT NULL AND f.state IS DISTINCT FROM e.from_state)
+          OR (t.state IS NOT NULL AND t.state IS DISTINCT FROM e.to_state))`).all(since, since, sourceId, sourceId, since);
+    return rows as unknown as EdgeRow[];
+  }
+
+  async loadFullSweep(): Promise<string | null> {
+    const row = this.#db.prepare("SELECT progress FROM full_sweep_progress WHERE slot=1").get();
+    return row ? String(row.progress) : null;
+  }
+
+  async saveFullSweep(progress: string | null): Promise<void> {
+    if (progress === null) this.#db.prepare("DELETE FROM full_sweep_progress WHERE slot=1").run();
+    else this.#db.prepare(`INSERT INTO full_sweep_progress VALUES (1, ?)
+      ON CONFLICT(slot) DO UPDATE SET progress=excluded.progress`).run(progress);
+  }
 
   async getWatermark(sourceId: string): Promise<string | null> {
     const row = this.#db.prepare(`SELECT watermark FROM sync_state WHERE source_id=?`).get(sourceId) as

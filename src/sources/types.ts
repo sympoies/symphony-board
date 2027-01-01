@@ -47,6 +47,12 @@ export interface SourceRunTelemetry {
 }
 
 export interface FetchOptions {
+  // A resumable GitHub full sweep reads one complete project at a time.
+  project?: {
+    path: string;
+    retries: { waits: number; waitedMs: number };
+    trackerProjects: ReadonlySet<string>;
+  };
   // Incremental watermark: only fetch records updated at/after this ISO instant.
   // null => no lower bound (used on the first run or a forced full sync).
   since: string | null;

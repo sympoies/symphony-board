@@ -244,7 +244,7 @@ export interface Store {
   // any soft-delete tombstone (deleted_at -> NULL).
   upsertItem(item: CanonicalItem, normalizerVersion: string, seenAt: string): Promise<number>;
   replaceLabels(itemId: number, labels: CanonicalLabel[]): Promise<void>;
-  upsertEdge(e: ReconciledEdge, nowIso: string): Promise<void>;
+  upsertEdge(e: ReconciledEdge, nowIso: string, sweepStart?: string): Promise<void>;
   upsertActivity(a: CanonicalActivity, nowIso: string): Promise<void>;
   upsertReviewThread(thread: CanonicalReviewThread, nowIso: string): Promise<void>;
   // Record what is known about one commit's files, replacing any earlier
@@ -275,14 +275,22 @@ export interface Store {
   // The disappearance rule: tombstone live items of `sourceId` not observed
   // since `cutoff`. CALLER MUST gate this on a full + complete run (never on a
   // partial fetch). Resolves the number of items tombstoned.
-  softDeleteUnseenItems(sourceId: string, cutoff: string, nowIso: string): Promise<number>;
+  softDeleteUnseenItems(sourceId: string, cutoff: string, nowIso: string, project?: string): Promise<number>;
   // Disappearance rule for edges, scoped to intra-source edges (both endpoints
   // in `sourceId`) — a single-source sweep cannot confirm a cross-source edge
   // disappeared. CALLER MUST gate this on a full + complete run.
   softDeleteUnseenEdges(sourceId: string, cutoff: string, nowIso: string): Promise<number>;
   // Same disappearance rule for review-thread detail rows: only a full +
-  // complete source sweep may tombstone threads that were not observed.
-  softDeleteUnseenReviewThreads(sourceId: string, cutoff: string, nowIso: string): Promise<number>;
+  // complete read of the given scope may tombstone threads that were not observed.
+  softDeleteUnseenReviewThreads(sourceId: string, cutoff: string, nowIso: string, project?: string): Promise<number>;
+
+  // Compact JSON owned by the full sweep runner. Write the marker in the
+  // same transaction as project data. Null retires the sweep.
+  loadFullSweep(): Promise<string | null>;
+  saveFullSweep(progress: string | null): Promise<void>;
+
+  // Intra-source edges whose endpoints were read separately in this sweep.
+  sweepEdgeChanges(sourceId: string, since: string): Promise<EdgeRow[]>;
 
   // -- read paths --
   // Prior incremental watermark for a source (max updated_at seen), or null.

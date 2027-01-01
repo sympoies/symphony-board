@@ -30,6 +30,9 @@ export function transientRetryDelaysMs(): readonly number[] {
 }
 
 export interface AuthToken {
+  installationKey?: string;
+  // Only full-run clients receive this set, frozen for each admitted project.
+  excludedInstallations?: ReadonlySet<string>;
   env: string;
   value: string;
   kind?: "pat" | "github_app";
@@ -48,6 +51,15 @@ export interface AuthSelectionState {
 }
 
 const authSelectionStarts = new Map<string, number>();
+// Separate from token selection. Failover clients observe GraphQL points too,
+// without changing the normal selection strategy or REST cooldowns.
+const installationBudgets = new Map<string, { remaining: number; reset: number; cooled?: boolean }>();
+
+export function reserveDeadline(key: string, reserve: number): number | null {
+  const budget = installationBudgets.get(key);
+  return budget && !budget.cooled && budget.remaining < reserve && budget.reset > Date.now() ? budget.reset : null;
+}
+
 const authBudgetStates = new Map<string, AuthBudgetState>();
 const DEFAULT_ESTIMATED_COST = 1;
 
@@ -123,6 +135,7 @@ export function createAuthSelectionState(tokens: readonly AuthToken[], namespace
 export function resetAuthTokenSelectionStateForTests(): void {
   authSelectionStarts.clear();
   authBudgetStates.clear();
+  installationBudgets.clear();
 }
 
 export interface GitHubRateLimitInfo {
@@ -361,6 +374,7 @@ function tokenAvailable(
 ): boolean {
   if ((blockedUntil.get(idx) ?? 0) > now) return false;
   const token = tokens[idx];
+  if (token?.installationKey && token.excludedInstallations?.has(token.installationKey)) return false;
   if (!isBudgetAwareToken(token)) return true;
   const state = budgetStateFor(selection, token);
   resetExpiredBudget(state, now);
@@ -415,6 +429,15 @@ export function recordAuthAttemptDone(
   now: number = Date.now(),
 ): void {
   const token = tokens[idx];
+  if (token?.installationKey && selection.namespace.startsWith("graphql:github:") &&
+      budget?.remaining !== undefined && budget.resetAtMs !== undefined && budget.resetAtMs > now) {
+    const previous = installationBudgets.get(token.installationKey);
+    if (!previous || previous.reset < budget.resetAtMs) {
+      installationBudgets.set(token.installationKey, { remaining: budget.remaining, reset: budget.resetAtMs });
+    } else if (previous.reset === budget.resetAtMs) {
+      previous.remaining = Math.min(previous.remaining, budget.remaining);
+    }
+  }
   if (!isBudgetAwareToken(token)) return;
   const state = budgetStateFor(selection, token);
   if (state.inFlight > 0) state.inFlight--;
@@ -456,6 +479,10 @@ export function recordAuthAttemptDone(
 
 export function markAuthTokenCooledDown(tokens: readonly AuthToken[], idx: number, selection: AuthSelectionState, until: number): void {
   const token = tokens[idx];
+  if (token?.installationKey && selection.namespace.startsWith("graphql:github:")) {
+    const budget = installationBudgets.get(token.installationKey);
+    if (budget) budget.cooled = true;
+  }
   if (!isBudgetAwareToken(token)) return;
   budgetStateFor(selection, token).blockedUntilMs = until;
 }
@@ -541,22 +568,25 @@ const SECONDARY_RATE_LIMIT_TOTAL_WAIT_MS = 8 * 60_000;
 // project, so all reads of the sweep share the attempts. A sweep requests one
 // thing at a time, so nothing else is sent while it waits here.
 export class SecondaryRateLimitWaits {
-  private waits = 0;
-  private waitedMs = 0;
+  private readonly counts: { waits: number; waitedMs: number };
+
+  constructor(counts = { waits: 0, waitedMs: 0 }) {
+    this.counts = counts;
+  }
 
   // True after waiting: read again. False: another failure, or no attempt left.
   async beforeRetry(err: unknown, sourceId: string, read: string): Promise<boolean> {
     if (!(err instanceof ProviderHttpError) || !isGithubSecondaryRateLimit(err)) return false;
-    const backoffMs = SECONDARY_RATE_LIMIT_WAITS_MS[this.waits];
+    const backoffMs = SECONDARY_RATE_LIMIT_WAITS_MS[this.counts.waits];
     if (backoffMs === undefined) return false;
     const { retryAfterMs, resetAtMs } = err.rateLimit!;
     const waitMs = retryAfterMs ?? Math.max(backoffMs, (resetAtMs ?? 0) - Date.now());
-    if (this.waitedMs + waitMs > SECONDARY_RATE_LIMIT_TOTAL_WAIT_MS) return false;
-    this.waits++;
-    this.waitedMs += waitMs;
+    if (this.counts.waitedMs + waitMs > SECONDARY_RATE_LIMIT_TOTAL_WAIT_MS) return false;
+    this.counts.waits++;
+    this.counts.waitedMs += waitMs;
     log.warn(
       `[${sourceId}] ${read}: secondary rate limit; reading again in ${Math.ceil(waitMs / 1000)}s ` +
-      `(wait ${this.waits}/${SECONDARY_RATE_LIMIT_WAITS_MS.length} of this sweep)`,
+      `(wait ${this.counts.waits}/${SECONDARY_RATE_LIMIT_WAITS_MS.length} of this sweep)`,
     );
     await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
     return true;

@@ -151,6 +151,8 @@ export interface SyncCadenceConfig {
 }
 
 export interface AppConfig {
+  // GraphQL points per GitHub App installation to leave for incremental runs.
+  github_full_sweep_reserve?: number;
   db_path: string;
   // Optional NAME of an env var holding a postgres:// connection URL (the URL
   // itself never lives in config, matching the token_env convention). When
@@ -430,6 +432,9 @@ export function configErrors(raw: unknown, label: string): string[] {
   if (!cfg.db_path) errors.push(`${label} is missing db_path`);
   if (cfg.db_url_env !== undefined && (typeof cfg.db_url_env !== "string" || cfg.db_url_env.trim().length === 0)) {
     errors.push(`${label}: "db_url_env" must be a non-empty env-var name when set (omit it for SQLite)`);
+  }
+  if (cfg.github_full_sweep_reserve !== undefined) {
+    validatePositiveInteger(cfg.github_full_sweep_reserve, `${label}: github_full_sweep_reserve`, errors);
   }
   if (cfg.sync !== undefined) {
     if (!isPlainObject(cfg.sync)) {

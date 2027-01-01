@@ -39,6 +39,7 @@ import {
   type SyncRunResult,
   type SyncRunTotals,
 } from "../sync-runner.ts";
+import { pendingSweep, sweepSignature } from "../full-sweep.ts";
 import { openConfiguredStore } from "../db/factory.ts";
 import { log, recentLogs, latestLogSeq, LOG_BUFFER_CAPACITY } from "../log.ts";
 import { probeTokenRateLimits, tokenRateLimitsConfigError } from "../server/token-rate-limits.ts";
@@ -72,7 +73,7 @@ export interface RunStatus {
   mode: SyncMode;
   dry_run: boolean;
   source_scope: string | null;
-  status: "running" | "ok" | "partial" | "error" | "skipped";
+  status: "paused" | "running" | "ok" | "partial" | "error" | "skipped";
   started_at: string;
   finished_at: string | null;
   emitted: boolean;
@@ -82,7 +83,7 @@ export interface RunStatus {
   error: string | null;
 }
 
-export type RunExecutor = (req: SyncRequest, onProgress: SyncProgressReporter) => Promise<SyncRunResult>;
+export type RunExecutor = (req: SyncRequest, onProgress: SyncProgressReporter, betweenProjects: () => Promise<void>) => Promise<SyncRunResult>;
 
 export interface SyncControllerDeps {
   run: RunExecutor;
@@ -109,6 +110,7 @@ function defaultRunId(seq: number, startedAt: string): string {
 // never both observe a free slot.
 export class SyncController {
   private active: RunStatus | null = null;
+  private yielding: RunStatus | null = null;
   private last: RunStatus | null = null;
   private activeDone: Promise<void> = Promise.resolve();
   private seq = 0;
@@ -135,8 +137,9 @@ export class SyncController {
   }
 
   start(req: SyncRequest, trigger: "manual" | "scheduled"): StartOutcome {
-    if (this.active) {
-      return { accepted: false, status: this.active, done: Promise.resolve() };
+    const busy = this.active ?? (req.mode === "full" ? this.yielding : null);
+    if (busy) {
+      return { accepted: false, status: busy, done: Promise.resolve() };
     }
     const startedAt = this.nowFn();
     const status: RunStatus = {
@@ -169,6 +172,14 @@ export class SyncController {
         status.sources = p.sources;
         status.active_source_id = p.active_source_id;
         if (p.emitted !== undefined) status.emitted = p.emitted;
+      }, async () => {
+        // Give an incremental request a turn with neither slot nor lease held.
+        this.yielding = status;
+        this.active = null;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        while (this.isRunning()) await this.activeDone;
+        this.active = status;
+        this.yielding = null;
       });
       status.status = result.status;
       status.totals = result.totals;
@@ -180,8 +191,10 @@ export class SyncController {
       status.error = (err as Error).message;
     } finally {
       status.active_source_id = null;
-      status.finished_at = this.nowFn();
-      this.last = status;
+      if (status.status !== "paused") {
+        status.finished_at = this.nowFn();
+        this.last = status;
+      }
       this.active = null;
     }
   }
@@ -189,8 +202,8 @@ export class SyncController {
   // One scheduled tick. It never overlaps a manual run: if the slot is taken it
   // skips this tick (it does not queue) and the next interval tries again. An
   // incremental tick publishes once at the end; a full sweep keeps per-leg emits.
-  async runScheduled(full: boolean): Promise<"ran" | "skipped"> {
-    const outcome = this.start({ mode: full ? "full" : "incremental", dryRun: false, sourceId: null, finalEmitOnly: !full }, "scheduled");
+  async runScheduled(full: boolean, sourceId: string | null = null, resumeId?: string): Promise<"ran" | "skipped"> {
+    const outcome = this.start({ mode: full ? "full" : "incremental", dryRun: false, sourceId, finalEmitOnly: !full, ...(resumeId ? { resumeId } : {}) }, "scheduled");
     if (!outcome.accepted) return "skipped";
     await outcome.done;
     return "ran";
@@ -659,6 +672,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export interface LoopOptions {
+  configPath?: string | null;
   intervalMs: number;
   fullEvery: number;
   signal: AbortSignal;
@@ -706,6 +720,25 @@ export async function shouldRunFullAfterStart(
   }
 }
 
+// Both schedulers consult the same durable progress before applying their
+// different startup and cadence rules. A manual scoped sweep keeps its scope.
+async function scheduledSweep(configPath: string | null) {
+  const { cfg } = loadConfig(configPath);
+  if (!cfg.github_full_sweep_reserve) return null;
+  const store = await openConfiguredStore(cfg);
+  try {
+    const pending = await pendingSweep(store);
+    if (!pending) return null;
+    const sources = cfg.sources.filter(sc => !pending.scope || pending.scope === sc.source_id);
+    const compatible = pending.signature === sweepSignature(cfg.github_full_sweep_reserve, sources);
+    if (!compatible) log.warn("[loop] pending full sweep configuration changed, continuing incremental syncs");
+    const due = compatible && (!pending.resumeAt || Date.parse(pending.resumeAt) <= Date.now());
+    return { id: pending.id, scope: pending.scope, due };
+  } finally {
+    await store.close();
+  }
+}
+
 // The background cadence. Without `shouldRunFull`, iteration 0 (and every
 // FULL_EVERY-th) is a full sweep, the rest incremental. Starts follow fixed
 // interval boundaries measured from the prior iteration's start; work duration
@@ -730,10 +763,12 @@ export async function runLoop(controller: SyncController, opts: LoopOptions): Pr
       scheduleKey = nextScheduleKey;
     }
     const iterationStartedAtMs = nowMs();
-    const full = opts.shouldRunFull ? await opts.shouldRunFull(i, schedule) : i % fullEvery === 0;
-    log.info(`[loop] iteration ${i} (${full ? "full" : "incremental"})`);
     try {
-      const outcome = await controller.runScheduled(full);
+      const pending = opts.configPath !== undefined ? await scheduledSweep(opts.configPath) : null;
+      const full = pending ? pending.due
+        : opts.shouldRunFull ? await opts.shouldRunFull(i, schedule) : i % fullEvery === 0;
+      log.info(`[loop] iteration ${i} (${full ? "full" : "incremental"})`);
+      const outcome = await controller.runScheduled(full, full ? pending?.scope : null, full ? pending?.id : undefined);
       if (outcome === "skipped") log.info(`[loop] iteration ${i} skipped: a manual run is active`);
     } catch (err) {
       log.error(`[loop] iteration ${i} error: ${(err as Error).message}; continuing`);
@@ -761,9 +796,9 @@ function main(): void {
     // Fresh config per run (matching app-server), so an edit to the mounted
     // config file — by hand or through the control plane — applies on the next
     // run without a restart. The active run keeps the config it started with.
-    run: (req, onProgress) => {
+    run: (req, onProgress, betweenProjects) => {
       const { cfg: fresh } = loadConfig(process.env.SYMPHONY_CONFIG ?? null);
-      return runConfiguredSync(fresh, req, out, { onProgress });
+      return runConfiguredSync(fresh, req, out, { onProgress, betweenProjects });
     },
   });
   const ctx: ControlContext = {
@@ -794,6 +829,7 @@ function main(): void {
 
   const stopHeartbeat = startSyncHeartbeat(heartbeatPath(out), { progressAt: lastProviderResponseAt });
   void runLoop(controller, {
+    configPath,
     intervalMs: intervalSeconds * 1000,
     fullEvery,
     signal: aborter.signal,

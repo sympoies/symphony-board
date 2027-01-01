@@ -249,9 +249,9 @@ function main(): void {
   const host = process.env.HOST ?? "127.0.0.1";
 
   const controller = new SyncController({
-    run: (req, onProgress) => {
+    run: (req, onProgress, betweenProjects) => {
       const { cfg } = loadConfig(configPath);
-      return runConfiguredSync(cfg, req, opts.contractOut, { onProgress });
+      return runConfiguredSync(cfg, req, opts.contractOut, { onProgress, betweenProjects });
     },
   });
 
@@ -280,6 +280,7 @@ function main(): void {
   };
 
   void runLoop(controller, {
+    configPath,
     intervalMs: opts.intervalSeconds * 1000,
     fullEvery: opts.fullEvery,
     schedule,

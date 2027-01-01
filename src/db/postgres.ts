@@ -91,6 +91,7 @@ const MIGRATIONS: Migration[] = [
   { version: 11, file: "0011_sync_run_graphql_requests.sql" },
   { version: 12, file: "0012_sync_run_graphql_cost.sql" },
   { version: 13, file: "0013_commit_files.sql" },
+  { version: 14, file: "0014_full_sweep_progress.sql" },
 ];
 const CURRENT_SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0;
 
@@ -304,7 +305,7 @@ export class PgStore implements Store {
     }
   }
 
-  async upsertEdge(e: ReconciledEdge, nowIso: string): Promise<void> {
+  async upsertEdge(e: ReconciledEdge, nowIso: string, sweepStart?: string): Promise<void> {
     await this.#q`
       INSERT INTO edge (
         type, from_source_id, from_external_id, to_source_id, to_external_id,
@@ -315,7 +316,12 @@ export class PgStore implements Store {
       )
       ON CONFLICT (type, from_source_id, from_external_id, to_source_id, to_external_id) DO UPDATE SET
         from_state = excluded.from_state, to_state = excluded.to_state, lifecycle = excluded.lifecycle,
-        discovered_from = excluded.discovered_from, last_seen_at = excluded.last_seen_at, deleted_at = NULL`;
+        discovered_from = CASE
+          WHEN edge.last_seen_at >= ${nz(sweepStart)} AND edge.deleted_at IS NULL THEN
+            CASE WHEN excluded.discovered_from = 'neither' THEN edge.discovered_from
+                 WHEN edge.discovered_from IN ('from', 'to', 'both') AND edge.discovered_from <> excluded.discovered_from THEN 'both'
+                 ELSE excluded.discovered_from END
+          ELSE excluded.discovered_from END, last_seen_at = excluded.last_seen_at, deleted_at = NULL`;
   }
 
   async upsertActivity(a: CanonicalActivity, nowIso: string): Promise<void> {
@@ -484,10 +490,11 @@ export class PgStore implements Store {
         last_status = excluded.last_status, last_error = excluded.last_error`;
   }
 
-  async softDeleteUnseenItems(sourceId: string, cutoff: string, nowIso: string): Promise<number> {
+  async softDeleteUnseenItems(sourceId: string, cutoff: string, nowIso: string, project?: string): Promise<number> {
     const r = await this.#q`
       UPDATE item SET deleted_at = ${nowIso}
-      WHERE source_id = ${sourceId} AND deleted_at IS NULL AND last_seen_at < ${cutoff}`;
+      WHERE source_id = ${sourceId} AND deleted_at IS NULL AND last_seen_at < ${cutoff}
+        AND (${nz(project)}::text IS NULL OR lower(project_path) = lower(${nz(project)}::text))`;
     return r.count;
   }
 
@@ -499,14 +506,41 @@ export class PgStore implements Store {
     return r.count;
   }
 
-  async softDeleteUnseenReviewThreads(sourceId: string, cutoff: string, nowIso: string): Promise<number> {
+  async softDeleteUnseenReviewThreads(sourceId: string, cutoff: string, nowIso: string, project?: string): Promise<number> {
     const r = await this.#q`
       UPDATE review_thread SET deleted_at = ${nowIso}
-      WHERE source_id = ${sourceId} AND deleted_at IS NULL AND last_seen_at < ${cutoff}`;
+      WHERE source_id = ${sourceId} AND deleted_at IS NULL AND last_seen_at < ${cutoff}
+        AND (${nz(project)}::text IS NULL OR lower(project_path) = lower(${nz(project)}::text))`;
     return r.count;
   }
 
   // ---- read paths ----------------------------------------------------------
+
+  async sweepEdgeChanges(sourceId: string, since: string): Promise<EdgeRow[]> {
+    const rows = await this.#q`
+      SELECT e.type, e.from_source_id, e.from_external_id, e.to_source_id, e.to_external_id,
+             COALESCE(f.state, e.from_state) AS from_state, COALESCE(t.state, e.to_state) AS to_state, e.lifecycle
+      FROM edge e
+      LEFT JOIN item f ON f.source_id=e.from_source_id AND f.external_id=e.from_external_id
+        AND f.deleted_at IS NULL AND f.last_seen_at >= ${since}
+      LEFT JOIN item t ON t.source_id=e.to_source_id AND t.external_id=e.to_external_id
+        AND t.deleted_at IS NULL AND t.last_seen_at >= ${since}
+      WHERE e.deleted_at IS NULL AND e.from_source_id=${sourceId} AND e.to_source_id=${sourceId} AND e.last_seen_at >= ${since}
+        AND ((f.state IS NOT NULL AND f.state IS DISTINCT FROM e.from_state)
+          OR (t.state IS NOT NULL AND t.state IS DISTINCT FROM e.to_state))`;
+    return rows as unknown as EdgeRow[];
+  }
+
+  async loadFullSweep(): Promise<string | null> {
+    const [row] = await this.#q`SELECT progress FROM full_sweep_progress WHERE slot = 1`;
+    return row ? String(row.progress) : null;
+  }
+
+  async saveFullSweep(progress: string | null): Promise<void> {
+    if (progress === null) await this.#q`DELETE FROM full_sweep_progress WHERE slot = 1`;
+    else await this.#q`INSERT INTO full_sweep_progress VALUES (1, ${progress})
+      ON CONFLICT(slot) DO UPDATE SET progress = excluded.progress`;
+  }
 
   async getWatermark(sourceId: string): Promise<string | null> {
     const rows = await this.#q`SELECT watermark FROM sync_state WHERE source_id = ${sourceId}`;

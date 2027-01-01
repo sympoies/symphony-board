@@ -657,3 +657,12 @@ test("resolveConfigPath prefers the explicit path, then SYMPHONY_CONFIG, then th
     else process.env.SYMPHONY_CONFIG = prev;
   }
 });
+
+test("GitHub full sweep reserve is optional and counts positive whole points", () => {
+  const config = { db_path: "x", sources: [baseSource()] };
+  assert.deepEqual(configErrors(config, "config"), []);
+  assert.deepEqual(configErrors({ ...config, github_full_sweep_reserve: 1 }, "config"), []);
+  for (const value of [0, -1, 1.5, null, "4500"]) {
+    assert.match(configErrors({ ...config, github_full_sweep_reserve: value }, "config").join(), /github_full_sweep_reserve/);
+  }
+});

@@ -2,7 +2,7 @@
 // edges -> upsert -> (full+complete only) soft-delete unseen. All writes run in
 // one transaction. dry-run computes everything but writes nothing.
 
-import type { CommitFilesCandidate, FetchResult, RawRecord, RefreshCandidate, Source } from "./sources/types.ts";
+import type { CommitFilesCandidate, FetchOptions, FetchResult, RawRecord, RefreshCandidate, Source } from "./sources/types.ts";
 import type { ItemState, CanonicalCommitFiles, CanonicalEdge, NormalizedBundle } from "./model/types.ts";
 import { reconcileEdges, deriveLifecycle, reporterSide, type EdgeReporter, type ReconciledEdge } from "./model/edges.ts";
 import { refOf } from "./model/ref.ts";
@@ -17,6 +17,9 @@ const DEFAULT_COMMIT_FILES_LOOKBACK_MS = 365 * 24 * 60 * 60 * 1000;
 
 export interface SyncOptions {
   full: boolean;
+  project?: NonNullable<FetchOptions["project"]> & { sweepStart: string };
+  // A project or sibling leg records its progress in the same transaction.
+  onCommit?: (tx: Store, report: SyncReport) => Promise<void>;
   dryRun: boolean;
   ciRefreshGraceMs?: number;
   ciRefreshLimit?: number;
@@ -91,7 +94,7 @@ function dedupeRecords(records: RawRecord[]): RawRecord[] {
 
 // A provider can return a max-updated watermark later than this run's start
 // after fetching a subset first; keep mid-run updates eligible next time.
-function capWatermarkAtRunStart(watermark: string | null, startedAt: string): string | null {
+export function capWatermarkAtRunStart(watermark: string | null, startedAt: string): string | null {
   if (watermark === null) return null;
   const watermarkMs = Date.parse(watermark);
   const startedAtMs = Date.parse(startedAt);
@@ -107,7 +110,7 @@ async function fetchWithRefresh(
   opts: SyncOptions,
   startedAt: string,
 ): Promise<FetchResult> {
-  const result = await source.fetch({ since: prevWatermark, full: opts.full });
+  const result = await source.fetch({ since: prevWatermark, full: opts.full, ...(opts.project ? { project: opts.project } : {}) });
   if (opts.full || !source.fetchRefresh) return result;
 
   const graceMs = opts.ciRefreshGraceMs ?? DEFAULT_CI_REFRESH_GRACE_MS;
@@ -143,7 +146,7 @@ async function recordFailedRun(
   msg: string,
 ): Promise<SyncReport> {
   const sourceId = source.descriptor.sourceId;
-  if (!opts.dryRun) {
+  if (!opts.dryRun && !opts.project) {
     await store.ensureSource(source.descriptor, startedAt);
     const runId = await store.startRun(sourceId, opts.full ? "full" : "incremental", startedAt);
     await store.finishRun(runId, "error", new Date().toISOString(), 0, 0, 0, graphqlRequests(opts), graphqlCost(opts), graphqlCostUnknown(opts), msg);
@@ -184,7 +187,9 @@ async function recordFailedRun(
 //     while the provider answered others).
 // A commit the source could NOT answer (the token was rejected or rate limited,
 // or nothing at all was answered) gets no row and is asked for again next sweep.
-async function enrichCommitFiles(store: Store, source: Source, opts: SyncOptions, startedAt: string): Promise<{ written: number; error: string | null }> {
+export async function enrichCommitFiles(
+  store: Store, source: Source, opts: SyncOptions, startedAt: string, eligible?: (path: string) => boolean,
+): Promise<{ written: number; error: string | null }> {
   const limit = Math.max(0, Math.trunc(opts.commitFilesLimit ?? 0));
   if (limit === 0 || opts.dryRun || !source.fetchCommitFiles) return { written: 0, error: null };
   const sourceId = source.descriptor.sourceId;
@@ -209,7 +214,7 @@ async function enrichCommitFiles(store: Store, source: Source, opts: SyncOptions
       });
       if (details?.merge === true) direct.push(answer("merge"));
       else if (!sha) direct.push(answer("unavailable"));
-      else ask.push({ externalId: row.external_id, projectPath: row.project_path, sha });
+      else if (!eligible || eligible(row.project_path)) ask.push({ externalId: row.external_id, projectPath: row.project_path, sha });
     }
 
     const fetched = ask.length > 0 ? await source.fetchCommitFiles(ask) : { records: [], stopped: null };
@@ -315,13 +320,13 @@ export async function syncSource(
     commitFilesError: null,
   };
 
-  if (opts.dryRun) return report;
+  if (opts.dryRun || (opts.project && !result.complete)) return report;
 
   // --- write (one transaction) ---
   try {
     await store.transaction(async (tx) => {
       await tx.ensureSource(source.descriptor, startedAt);
-      const runId = await tx.startRun(sourceId, opts.full ? "full" : "incremental", startedAt);
+
       for (const raw of result.records) {
         await tx.upsertRaw(
           sourceId,
@@ -339,43 +344,40 @@ export async function syncSource(
         const itemId = await tx.upsertItem(item, source.normalizerVersion, startedAt);
         await tx.replaceLabels(itemId, b.labels);
       }
-      for (const e of edges) await tx.upsertEdge(e, startedAt);
+      for (const e of edges) await tx.upsertEdge(e, startedAt, opts.project?.sweepStart);
       for (const a of activities) await tx.upsertActivity(a, startedAt);
       for (const thread of reviewThreads) await tx.upsertReviewThread(thread, startedAt);
 
-      // Disappearance handling: only a FULL + COMPLETE sweep may tombstone unseen
-      // items AND edges (a partial fetch must never look like a mass deletion).
-      // Both are gated identically; an incremental run (opts.full=false) never
-      // deletes, and a re-seen item/edge revives on its next upsert.
+      // Project reads cover only their own items and threads. Another
+      // repository can still report an edge until the entire source is done.
       if (opts.full && result.complete) {
         const sweepAt = new Date().toISOString();
-        report.softDeleted = await tx.softDeleteUnseenItems(sourceId, startedAt, sweepAt);
-        report.softDeletedEdges = await tx.softDeleteUnseenEdges(sourceId, startedAt, sweepAt);
-        await tx.softDeleteUnseenReviewThreads(sourceId, startedAt, sweepAt);
+        report.softDeleted = await tx.softDeleteUnseenItems(sourceId, startedAt, sweepAt, opts.project?.path);
+        await tx.softDeleteUnseenReviewThreads(sourceId, startedAt, sweepAt, opts.project?.path);
+        if (!opts.project) report.softDeletedEdges = await tx.softDeleteUnseenEdges(sourceId, startedAt, sweepAt);
       }
-
-      await tx.finishRun(
-        runId,
-        status,
-        new Date().toISOString(),
-        itemBundles.length,
-        edges.length,
-        activities.length,
-        report.graphqlRequests,
-        report.graphqlCost,
-        report.graphqlCostUnknown,
-        result.error,
-      );
-      await tx.updateSyncState(sourceId, watermark, status, result.error, startedAt);
+      if (!opts.project) await finishSource(tx, report, opts.full, startedAt);
+      await opts.onCommit?.(tx, report);
     });
   } catch (err) {
+    // The in-memory progress may have changed before the transaction rolled
+    // back. Only a fresh read under the lease may continue this sweep.
+    if (opts.onCommit) throw err;
     report.status = "error";
     report.error = (err as Error).message;
     return report;
   }
 
+  if (opts.project) return report;
   const files = await enrichCommitFiles(store, source, opts, startedAt);
   report.commitFiles = files.written;
   report.commitFilesError = files.error;
   return report;
+}
+
+export async function finishSource(tx: Store, report: SyncReport, full: boolean, startedAt: string, observedAt = startedAt): Promise<void> {
+  const id = await tx.startRun(report.sourceId, full ? "full" : "incremental", startedAt);
+  await tx.finishRun(id, report.status, new Date().toISOString(), report.itemsSeen, report.edgesSeen,
+    report.activitiesSeen, report.graphqlRequests, report.graphqlCost, report.graphqlCostUnknown, report.error);
+  await tx.updateSyncState(report.sourceId, report.watermark, report.status, report.error, observedAt);
 }
