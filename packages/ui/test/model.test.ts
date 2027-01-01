@@ -147,6 +147,7 @@ import {
   syncProducedFreshData,
   liveSourceStatus,
   syncRunSummary,
+  pauseSummary,
   headerSyncState,
   graphStatsHeadline,
   type Filters,
@@ -3963,4 +3964,11 @@ test("graphStatsHeadline merges the focus summary into the stats headline", () =
   assert.equal(graphStatsHeadline({ ...stats, depth: "1/3", limit: "nodes, edges" }), "depth 1/3 · 5 nodes · 5 links · limited by nodes, edges");
   assert.equal(graphStatsHeadline({ ...stats, depth: "program", limit: null }), "program · 5 nodes · 5 links · complete");
   assert.equal(graphStatsHeadline({ ...stats, depth: "1", limit: null }), "depth 1 · 5 nodes · 5 links · complete");
+});
+
+test("pauseSummary includes scope and a UTC date across midnight", () => {
+  const pause = { status: "paused", run_id: "sweep", source_scope: null, resume_at: "2027-01-02T00:01:00.000Z" } as const;
+  assert.equal(pauseSummary(pause), "Full sweep paused until 2027-01-02 00:01:00 UTC");
+  assert.match(pauseSummary({ ...pause, source_scope: "gh" }), /Full sweep \(gh\) paused/);
+  assert.equal(pauseSummary(), "");
 });

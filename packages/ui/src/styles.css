@@ -435,6 +435,7 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
 html[data-theme="paper"] .brand-refresh.refreshing .brand-refresh-glyph { animation: none; }
 .sync-status { font-size: 12px; max-width: 360px; }
 .header-aside .sync-status { text-align: right; }
+.sync-pause { display: block; color: var(--muted); }
 .sync-status.sync-error { color: var(--warn); }
 /* advanced controls on the Settings page */
 .settings-sync .sync-advanced { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
