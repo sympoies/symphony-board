@@ -893,3 +893,30 @@ test("GET /api/commit-files validates the request, degrades a broken config, and
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("between full projects an incremental can take the slot but another full cannot", async () => {
+  const gate = deferred<SyncRunResult>();
+  const order: string[] = [];
+  const controller = new SyncController({ run: async (req, _progress, betweenProjects) => {
+    if (req.mode === "incremental") {
+      order.push("incremental");
+      return gate.promise;
+    }
+    order.push("first");
+    await betweenProjects();
+    order.push("second");
+    return okResult();
+  } });
+  const full = { mode: "full", sourceId: null, dryRun: false } as const;
+  const first = controller.start(full, "manual");
+  assert.equal(controller.current(), null);
+  assert.equal(controller.start(full, "manual").accepted, false);
+  const incremental = controller.start({ ...full, mode: "incremental" }, "manual");
+  assert.ok(incremental.accepted);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(order, ["first", "incremental"]);
+  gate.resolve(okResult());
+  await first.done;
+  assert.deepEqual(order, ["first", "incremental", "second"]);
+  assert.equal(controller.lastRun()?.mode, "full");
+});
