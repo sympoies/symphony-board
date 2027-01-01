@@ -153,6 +153,20 @@ errors cause incomplete runs).
 - Edge soft-delete is scoped to intra-source edges; a single-source sweep cannot
   prove a cross-source link vanished.
 
+**Resumable GitHub full sweeps.** With `github_full_sweep_reserve`, the unit
+of complete coverage for item and review thread removal is one project.
+SQLite and PostgreSQL commit its data, scoped removals and completion marker
+in one transaction. An interrupted project can be read again. Edge removal
+and full watermark advancement still require complete source coverage.
+
+Between projects the writer releases the run slot and lease. When all
+remaining installations are below the reserve, the store retains the logical
+sweep ID, scope, configuration signature, progress and earliest reset.
+Both schedulers restore a compatible pause before choosing the next run.
+The control endpoint reports it separately from active and finished runs.
+An incremental publication cannot finish the sweep. The emitted contract
+and its status enums stay unchanged.
+
 **Sync fetch resilience:**
 
 - GitHub retries network failures, HTTP 502/503/504 and non-JSON GraphQL

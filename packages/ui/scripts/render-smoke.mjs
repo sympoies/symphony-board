@@ -243,6 +243,10 @@ function startSyncMock(req = {}) {
   syncMock.current = run;
   setTimeout(() => {
     syncMock.current = null;
+    if (run.mode === "full") {
+      syncMock.pause = { run_id: "sweep", source_scope: null, status: "paused", resume_at: "2030-01-02T03:04:05.000Z" };
+      return;
+    }
     syncMock.last = {
       ...run,
       status: "ok",
@@ -398,7 +402,9 @@ function liveSnapshotMock() {
         "- Lenses: testing, maintainability, security, performance, red-team",
         "- Validation: `pnpm --filter @symphony-board/ui run smoke; pnpm run typecheck && pnpm test`",
         "",
-        "| Item | Disposition | Reason |",
+        // Keep the midpoint swipe outside the two-pixel edge tolerance
+        // even when the browser uses a narrow system font.
+        "| Review item | Disposition | Reason for the decision |",
         "| --- | --- | --- |",
         "| Analytics review/thread call-site coverage gap | fixed-now | Render smoke keeps the review drilldown covered. |",
         "| Reviews repo-breakdown click-through coverage gap | fixed-now | The mobile detail card must scroll without moving navigation. |",
@@ -1089,7 +1095,7 @@ async function handleSmokeRequest(req, res) {
       return;
     }
     if (p === "/api/sync-control") {
-      res.writeHead(200, JSON_HEADERS).end(JSON.stringify({ enabled: true, sources: await syncSources(), current: syncMock.current, last: syncMock.last, interval_seconds: 120, full_every: 30, full_interval_seconds: 3600 }));
+      res.writeHead(200, JSON_HEADERS).end(JSON.stringify({ enabled: true, sources: await syncSources(), current: syncMock.current, last: syncMock.last, paused_full: syncMock.pause, interval_seconds: 120, full_every: 30, full_interval_seconds: 3600 }));
       return;
     }
     if (p === "/api/sync-runs/current") {
@@ -5133,6 +5139,21 @@ try {
   await send("Runtime.evaluate", { expression: "location.hash = '#/settings'" });
   await sleep(300);
   const settingsSyncHtml = await waitHtml("document.querySelector('.settings-sync')");
+  // A full run releases its slot without updating last. The fast poll must
+  // discover the pause well before the 15s idle probe.
+  await send("Runtime.evaluate", { expression: `(() => {
+    const mode = document.querySelector('.sync-mode');
+    mode.value = 'full';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  })()` });
+  await send("Runtime.evaluate", { expression: "document.querySelector('.sync-run-button').click()" });
+  const pauseShown = await waitValue("document.querySelector('.settings-sync .sync-pause')?.textContent.includes('03:04:05 UTC')", 6000);
+  await send("Runtime.evaluate", { expression: "document.querySelector('.header-aside .sync-button').click()" });
+  const pauseRunning = await waitValue("document.querySelector('.header-aside .sync-status')?.textContent.includes('Syncing incremental') && !!document.querySelector('.header-aside .sync-pause')");
+  const pauseIdle = await waitValue("!document.querySelector('.header-aside .sync-button').disabled && !!document.querySelector('.settings-sync .sync-pause')");
+  syncMock.pause = undefined;
+  await send("Runtime.evaluate", { expression: "window.dispatchEvent(new Event('focus'))" });
+  const pauseCleared = await waitValue("!document.querySelector('.sync-pause')");
   // With the config capability mocked, Settings renders the sub-tab bar; the
   // Sources editor lives behind the URL-backed "sources" tab.
   const settingsTabsHtml = await waitHtml("document.querySelector('.settings-tabs')");
@@ -10702,6 +10723,7 @@ try {
     [syncInitial.enabled === true, "sync: Sync action is enabled before a run"],
     [syncRunning.disabled === true && /Sync/i.test(syncRunning.label), `sync: clicking Sync disables the button into the running state (${syncRunning.label})`],
     [/Synced|reloaded/.test(syncDone.status), `sync: a completed run shows the reloaded status (${syncDone.status})`],
+    [pauseShown && pauseRunning && pauseIdle && pauseCleared, "sync: pause appears on slot release, survives an incremental and clears after resume"],
     [syncDone.enabled === true, "sync: the Sync action re-enables after the run completes"],
     [has(settingsSyncHtml, "settings-sync"), "sync: Settings exposes the advanced manual-sync section"],
     [has(settingsSyncHtml, "sync-mode") && has(settingsSyncHtml, "sync-source") && has(settingsSyncHtml, "sync-dry-run") && has(settingsSyncHtml, "sync-run-button"), "sync: Settings advanced controls render mode, source, dry-run, and run button"],

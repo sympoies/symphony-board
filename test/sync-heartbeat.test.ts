@@ -49,7 +49,7 @@ test("the heartbeat is rewritten only when provider progress advanced", async ()
   const path = join(dir, "sync-progress.json");
   let progressAt = 0;
   const writes: number[] = [];
-  const stop = startSyncHeartbeat(path, {
+  const heartbeat = startSyncHeartbeat(path, {
     progressAt: () => progressAt,
     tickMs: 5,
     onWrite: () => writes.push(progressAt),
@@ -62,7 +62,7 @@ test("the heartbeat is rewritten only when provider progress advanced", async ()
     assert.equal(existsSync(path), true);
     assert.deepEqual(writes, [progressAt], "one write per advance, not per tick");
   } finally {
-    stop();
+    heartbeat.stop();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -128,4 +128,51 @@ test("the container healthcheck command applies the same decision to the files",
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("only live pause evidence before reset can stand in for progress", () => {
+  const pause = { nowMs: NOW, contractMtimeMs: NOW - 45 * MIN, contractMaxAgeMs: 30 * MIN,
+    heartbeatMtimeMs: NOW - MIN, resumeAtMs: NOW + MIN };
+  assert.equal(boardHealthy(pause), true);
+  assert.equal(boardHealthy({ ...pause, contractMtimeMs: null }), false);
+  assert.equal(boardHealthy({ ...pause, heartbeatMtimeMs: NOW - 11 * MIN }), false);
+  assert.equal(boardHealthy({ ...pause, nowMs: pause.resumeAtMs }), false);
+  assert.equal(boardHealthy({ ...pause, nowMs: NOW + 2 * MIN, contractMtimeMs: NOW }), false);
+  assert.equal(boardHealthy({ ...pause, nowMs: NOW + 2 * MIN, contractMtimeMs: NOW + 2 * MIN }), true);
+});
+
+test("the health command follows live waiting, expiration and the first post-reset response", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "sb-wait-"));
+  const contract = join(dir, "contract.json");
+  const path = heartbeatPath(contract);
+  const env = { CONTRACT_OUT: contract, INTERVAL: "120" };
+  const old = new Date(Date.now() - 45 * MIN);
+  const reset = Date.now() + MIN;
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: reset - MIN });
+  let progress = 0;
+  const heartbeat = startSyncHeartbeat(path, { progressAt: () => progress, tickMs: MIN / 2 });
+  t.after(() => {
+    heartbeat.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  heartbeat.setPause(new Date(reset).toISOString());
+  assert.equal(await runHealthcheck(env), 1, "no contract");
+  writeFileSync(contract, "{}");
+  utimesSync(contract, old, old);
+  assert.equal(await runHealthcheck(env), 0, "waiting after restart without provider responses");
+  utimesSync(path, old, old);
+  assert.equal(await runHealthcheck(env), 1, "dead daemon");
+  t.mock.timers.tick(MIN / 2);
+  assert.equal(await runHealthcheck(env), 0, "live timer refreshes the wait");
+  progress = reset - 1;
+  const before = statSync(path).ino;
+  t.mock.timers.tick(MIN / 2);
+  assert.equal(statSync(path).ino, before, "pre-reset progress cannot renew the wait");
+  // The child uses the real wall clock.
+  writeFileSync(path, JSON.stringify({ resume_at: old.toISOString() }));
+  utimesSync(contract, new Date(old.getTime() - MIN), new Date(old.getTime() - MIN));
+  assert.equal(await runHealthcheck(env), 1, "expired deadline despite recent file write");
+  progress = reset + 1;
+  t.mock.timers.tick(MIN / 2);
+  assert.equal(await runHealthcheck(env), 0, "provider progress resumed");
 });

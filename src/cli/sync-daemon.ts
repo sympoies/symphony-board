@@ -87,6 +87,7 @@ export type RunExecutor = (req: SyncRequest, onProgress: SyncProgressReporter, b
 
 export interface SyncControllerDeps {
   run: RunExecutor;
+  onPause?: (until: string | null) => void;
   now?: () => string;
   makeRunId?: (seq: number, startedAt: string) => string;
 }
@@ -111,15 +112,18 @@ function defaultRunId(seq: number, startedAt: string): string {
 export class SyncController {
   private active: RunStatus | null = null;
   private yielding: RunStatus | null = null;
+  private pause: { run_id: string; source_scope: string | null; status: "paused"; resume_at: string } | undefined;
   private last: RunStatus | null = null;
   private activeDone: Promise<void> = Promise.resolve();
   private seq = 0;
   private readonly run: RunExecutor;
+  private readonly onPause?: SyncControllerDeps["onPause"];
   private readonly nowFn: () => string;
   private readonly makeRunId: (seq: number, startedAt: string) => string;
 
   constructor(deps: SyncControllerDeps) {
     this.run = deps.run;
+    this.onPause = deps.onPause;
     this.nowFn = deps.now ?? (() => new Date().toISOString());
     this.makeRunId = deps.makeRunId ?? defaultRunId;
   }
@@ -130,6 +134,17 @@ export class SyncController {
 
   lastRun(): RunStatus | null {
     return this.last;
+  }
+
+  pausedFull() {
+    return this.pause && Date.parse(this.pause.resume_at) > Date.parse(this.nowFn()) ? this.pause : undefined;
+  }
+
+  restorePause(sweep: { id: string; scope: string | null; resumeAt: string | null } | null): void {
+    this.onPause?.(sweep?.resumeAt ?? null);
+    this.pause = sweep?.resumeAt ? {
+      run_id: sweep.id, source_scope: sweep.scope, status: "paused", resume_at: sweep.resumeAt,
+    } : undefined;
   }
 
   isRunning(): boolean {
@@ -181,6 +196,13 @@ export class SyncController {
         this.active = status;
         this.yielding = null;
       });
+      if (req.mode === "full" && !req.dryRun) {
+        if (result.status === "paused" && result.sweepId && result.resumeAt) {
+          this.restorePause({ id: result.sweepId, scope: req.sourceId, resumeAt: result.resumeAt });
+        } else if (result.status === "ok" || result.status === "partial") {
+          this.restorePause(null);
+        }
+      }
       status.status = result.status;
       status.totals = result.totals;
       status.sources = result.sources;
@@ -366,6 +388,7 @@ export async function handleControlRequest(
       sources: ctx.sources,
       current: controller.current(),
       last: controller.lastRun(),
+      paused_full: controller.pausedFull(),
       interval_seconds: ctx.intervalSeconds,
       full_every: ctx.fullEvery,
       full_interval_seconds: ctx.fullIntervalSeconds,
@@ -733,7 +756,7 @@ async function scheduledSweep(configPath: string | null) {
     const compatible = pending.signature === sweepSignature(cfg.github_full_sweep_reserve, sources);
     if (!compatible) log.warn("[loop] pending full sweep configuration changed, continuing incremental syncs");
     const due = compatible && (!pending.resumeAt || Date.parse(pending.resumeAt) <= Date.now());
-    return { id: pending.id, scope: pending.scope, due };
+    return { id: pending.id, scope: pending.scope, due, resumeAt: compatible ? pending.resumeAt : null };
   } finally {
     await store.close();
   }
@@ -765,6 +788,7 @@ export async function runLoop(controller: SyncController, opts: LoopOptions): Pr
     const iterationStartedAtMs = nowMs();
     try {
       const pending = opts.configPath !== undefined ? await scheduledSweep(opts.configPath) : null;
+      if (opts.configPath !== undefined) controller.restorePause(pending);
       const full = pending ? pending.due
         : opts.shouldRunFull ? await opts.shouldRunFull(i, schedule) : i % fullEvery === 0;
       log.info(`[loop] iteration ${i} (${full ? "full" : "incremental"})`);
@@ -792,7 +816,9 @@ function main(): void {
   const controlPort = Number(process.env.SYNC_CONTROL_PORT ?? "8080") || 8080;
   const controlHost = process.env.SYNC_CONTROL_HOST ?? "0.0.0.0";
 
+  const heartbeat = startSyncHeartbeat(heartbeatPath(out), { progressAt: lastProviderResponseAt });
   const controller = new SyncController({
+    onPause: heartbeat.setPause,
     // Fresh config per run (matching app-server), so an edit to the mounted
     // config file — by hand or through the control plane — applies on the next
     // run without a restart. The active run keeps the config it started with.
@@ -827,7 +853,6 @@ function main(): void {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
-  const stopHeartbeat = startSyncHeartbeat(heartbeatPath(out), { progressAt: lastProviderResponseAt });
   void runLoop(controller, {
     configPath,
     intervalMs: intervalSeconds * 1000,
@@ -837,7 +862,7 @@ function main(): void {
       ? (iteration, schedule) => shouldRunFullAfterStart(process.env.SYMPHONY_CONFIG ?? null, iteration, schedule)
       : undefined,
   }).then(() => {
-    stopHeartbeat();
+    heartbeat.stop();
     server.close();
     process.exit(0);
   });

@@ -3442,7 +3442,22 @@ export interface SyncSourceOption {
   enabled?: boolean;
 }
 
+export interface PausedFull {
+  run_id: string;
+  source_scope: string | null;
+  status: "paused";
+  resume_at: string;
+}
+
+export function pauseSummary(pause?: PausedFull): string {
+  if (!pause) return "";
+  const scope = pause.source_scope ? ` (${pause.source_scope})` : "";
+  const utc = pause.resume_at.replace("T", " ").replace(/(\.\d+)?Z$/, " UTC");
+  return `Full sweep${scope} paused until ${utc}`;
+}
+
 export interface SyncControlInfo {
+  paused_full?: PausedFull;
   enabled: boolean;
   sources: SyncSourceOption[];
   current: SyncRunStatus | null;

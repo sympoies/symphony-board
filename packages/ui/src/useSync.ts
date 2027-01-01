@@ -8,7 +8,7 @@ import { serialPoll } from "./serial-poll.ts";
 // client and its polling lifecycle.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchSyncControl, fetchCurrentSyncRun, fetchLastSyncRun, startSyncRun } from "./contract.ts";
+import { fetchSyncControl, fetchCurrentSyncRun, startSyncRun } from "./contract.ts";
 import {
   isSyncRunActive,
   syncProducedFreshData,
@@ -29,6 +29,7 @@ export interface SyncState {
   available: boolean; // the control surface answered the availability probe
   enabled: boolean; // manual runs are enabled on this deployment
   sources: SyncSourceOption[];
+  pausedFull?: SyncControlInfo["paused_full"];
   current: SyncRunStatus | null; // the active run, while one is in flight
   last: SyncRunStatus | null; // the last finished run
   busy: boolean; // a start request is in flight
@@ -91,15 +92,16 @@ export function useSync(onFreshData: () => void, serverBaseUrl: string | null): 
       try {
         const next = await fetchCurrentSyncRun(serverBaseUrl, signal);
         if (cancelled) return;
-        if (next && next.status === "running") {
+        if (next?.run_id === activeRunId && next.status === "running") {
           setCurrent(next);
           return;
         }
-        // The slot cleared: the run finished. /last carries the terminal status.
-        const finished = next ?? (await fetchLastSyncRun(serverBaseUrl, signal));
-        if (cancelled) return;
-        setCurrent(null);
-        adoptFinished(finished);
+        // A cleared or replaced slot may mean a pause, with no new /last.
+        const snapshot = await fetchSyncControl(serverBaseUrl, signal);
+        if (cancelled || !snapshot) return;
+        setInfo(snapshot);
+        setCurrent(snapshot.current);
+        adoptFinished(snapshot.last);
       } catch (err) {
         if (!cancelled) setError((err as Error).message);
       }
@@ -168,6 +170,7 @@ export function useSync(onFreshData: () => void, serverBaseUrl: string | null): 
     available,
     enabled: info?.enabled ?? false,
     sources: info?.sources ?? [],
+    pausedFull: info?.paused_full,
     current,
     last,
     busy,

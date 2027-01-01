@@ -63,6 +63,7 @@ export interface SyncRunResult {
   // (the loop daemon's next tick simply tries again).
   status: "ok" | "partial" | "error" | "skipped" | "paused";
   resumeAt?: string;
+  sweepId?: string;
   sources: SourceRunResult[];
   totals: SyncRunTotals;
   emitted: boolean;
@@ -257,7 +258,7 @@ export async function executeSyncRun(
       log.info(`Full sweep ${sweep.id} paused until ${sweep.resumeAt}`);
       const error = emitError ?? results.find(r => r.status === "error")?.error
         ?? results.find(r => r.status === "partial")?.error ?? null;
-      return { status: "paused", resumeAt: sweep.resumeAt, sources: results, totals, emitted, error };
+      return { status: "paused", sweepId: sweep.id, resumeAt: sweep.resumeAt, sources: results, totals, emitted, error };
     }
     if (sweep && !opts.dryRun) await store.saveFullSweep(null);
     await publish(false);

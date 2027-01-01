@@ -35,9 +35,13 @@ Operational companion to [DESIGN.md](DESIGN.md) (architecture),
 
 The Docker `board` healthcheck requires a contract plus either a contract age
 within `max(30 minutes, 2 × INTERVAL)` or a `sync-progress.json` heartbeat
-within ten minutes. The daemon refreshes that file at most once per minute
-after a successful provider response (2xx). This keeps progressing long sweeps
-healthy. Custom deployments can run the same `src/cli/healthcheck.ts` probe.
+within ten minutes. Normally the daemon refreshes that file once per minute
+only after a new successful provider response (2xx). During a reserve pause
+it writes `resume_at` on entry or restart and refreshes it each minute.
+A stale wait cannot extend contract freshness. At the deadline a waiting
+heartbeat stops counting immediately, even if just written. Health then
+requires a new provider heartbeat or a fresh contract published at or after
+reset. Custom deployments can run the same `src/cli/healthcheck.ts` probe.
 
 ## HTTP Routes
 
@@ -57,7 +61,7 @@ proxies specific paths to `board` and `live`, and falls through `/api/` to
 | `api` / `app-server` | `GET` | `/api/stats` | Portable overview (row counts, breakdowns, recent `sync_run` via `?runs=`, default 20, max 200) plus driver-specific `db` (see below). |
 | `api` / `app-server` | `GET` | `/api/review-candidates` | Review-cleanup candidates over full canonical store (`repo`, `pr`, `days`, repeated `actor`, `all_actors`, `limit`). |
 | `api` / `app-server` | `GET` | `/api/actionable` | Open-work buckets over full canonical store (`repo`, `source`, `limit`, `stale_days`, `include_unconfigured`). |
-| `board` / `app-server` | `GET` | `/api/sync-control` | Probe: `{enabled, sources[], current, last, interval_seconds, full_every, full_interval_seconds}`. Always served. |
+| `board` / `app-server` | `GET` | `/api/sync-control` | Probe: `{enabled, sources[], current, last, paused_full?, interval_seconds, full_every, full_interval_seconds}`. Always served. |
 | `board` / `app-server` | `GET` | `/api/sync-runs/current` | Active `RunStatus` (`{current}`), or `null`. |
 | `board` / `app-server` | `GET` | `/api/sync-runs/last` | Last finished `RunStatus` (`{last}`), or `null`. |
 | `board` / `app-server` | `POST` | `/api/sync-runs` | Start manual sync (`202` accepted, `409 run_active` if busy). Gated by `SYNC_CONTROL_ENABLED` + header. |
@@ -141,6 +145,14 @@ Disabled mutating routes return `403`.
   `error`.
 
 ## Sync and Cadence
+
+- **Reserve pause:** With `github_full_sweep_reserve` configured, a waiting
+  sweep adds `paused_full` to `GET /api/sync-control`. It contains the logical
+  sweep's `run_id`, `source_scope` (null for all sources), `status: "paused"`
+  and UTC `resume_at`. The field disappears at reset. A pause leaves `current`
+  free and `last` unchanged. Either can describe an independent incremental.
+  Recheck the control endpoint when the active slot clears or changes hands.
+  See [reserve sizing and rollback](running.md#leave-github-budget-for-incremental-syncs).
 
 - **Serialization and `409` adoption:** `SyncController` owns a single
   in-process run slot (plus the database writer lease across processes). A `POST

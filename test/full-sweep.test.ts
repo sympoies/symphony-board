@@ -72,6 +72,8 @@ test("full sweep leaves a reserve, commits other installations and resumes acros
   assert.equal(await store.hasFinishedFullRun(), false);
   assert.equal((await store.listLiveItems()).length, 3);
   const checkpoint = (await store.loadFullSweep())!;
+  const pause = { run_id: JSON.parse(checkpoint).id, source_scope: null, status: "paused", resume_at: reset };
+  assert.deepEqual(controller.pausedFull(), pause);
   assert.doesNotMatch(checkpoint, /fixture-|fallback/);
   resetAuthTokenSelectionStateForTests();
   const again = await runConfiguredSync(cfg, full, null, deps);
@@ -84,6 +86,7 @@ test("full sweep leaves a reserve, commits other installations and resumes acros
     const restarted = new SyncController({ run: req => runConfiguredSync(cfg, req, null, deps) });
     await runLoop(restarted, { configPath: path, fullEvery: 5, intervalMs: 1000, signal: stop.signal,
       shouldRunFull: () => normallyFull, wait: async () => stop.abort() });
+    assert.deepEqual(restarted.pausedFull(), incremental ? pause : undefined);
     return restarted.lastRun();
   };
   t.mock.timers.tick(60_000);
@@ -99,6 +102,7 @@ test("full sweep leaves a reserve, commits other installations and resumes acros
   reads.length = 0;
   resetAuthTokenSelectionStateForTests();
   t.mock.timers.tick(3540_000);
+  assert.equal(controller.pausedFull(), undefined);
   const finished = await tick(false);
   assert.equal(finished?.mode, "full");
   assert.equal(finished?.status, "ok");

@@ -2,7 +2,7 @@ import { EntityLink } from "./ExternalLink.tsx";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { ContractEnvelope } from "@symphony-board/contract";
 import { Badge } from "./Badge.tsx";
-import { relativeTime, headerSyncState, isSyncRunActive, liveSourceStatus, syncRunSummary, visibleHeaderSources } from "../model.ts";
+import { relativeTime, headerSyncState, isSyncRunActive, pauseSummary, liveSourceStatus, syncRunSummary, visibleHeaderSources } from "../model.ts";
 import { NARROW_VIEWPORT_QUERY } from "../layout-tier.ts";
 import { useMediaQuery } from "../useMediaQuery.ts";
 import type { SyncState } from "../useSync.ts";
@@ -108,9 +108,11 @@ export function Header({
       {running ? "Syncing" : "Sync"}
     </button>
   ) : null;
+  const pause = showSync ? pauseSummary(sync?.pausedFull) : "";
   const statusLine =
-    showSync && summary ? (
+    showSync && (summary || pause) ? (
       <span className={`sync-status muted${sync!.error ? " sync-error" : ""}`} role="status">
+        {pause && <span className="sync-pause">{pause}</span>}
         {summary}
       </span>
     ) : null;

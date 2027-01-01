@@ -275,6 +275,7 @@ test("control server serves status, guards the POST, and rejects re-entrant runs
 
     const info = await json(await fetch(`${base}/api/sync-control`));
     assert.equal(info.enabled, true);
+    assert.equal("paused_full" in info, false);
     assert.equal(info.sources[0].source_id, "fake:a");
     assert.equal(info.current, null);
 
@@ -919,4 +920,34 @@ test("between full projects an incremental can take the slot but another full ca
   await first.done;
   assert.deepEqual(order, ["first", "incremental", "second"]);
   assert.equal(controller.lastRun()?.mode, "full");
+});
+
+test("control keeps a scoped full pause separate from active and finished incrementals", async t => {
+  const gate = deferred<SyncRunResult>();
+  const resumeAt = "2026-06-08T01:00:00.000Z";
+  const controller = new SyncController({
+    now: () => "2026-06-08T00:00:00Z",
+    run: async req => req.mode === "full"
+      ? { ...okResult(), status: "paused", sweepId: "logical", resumeAt }
+      : gate.promise,
+  });
+  const server = createControlServer(controller, ctx(true));
+  const base = await listen(server);
+  t.after(() => server.close());
+  const probe = async () => json(await fetch(`${base}/api/sync-control`));
+  await controller.runScheduled(true, "fake:a");
+  const paused = { run_id: "logical", source_scope: "fake:a", status: "paused", resume_at: resumeAt };
+  const idle = await probe();
+  assert.deepEqual(idle.paused_full, paused);
+  assert.equal(idle.current, null);
+  assert.equal(idle.last, null);
+  const done = controller.runScheduled(false);
+  const running = await probe();
+  assert.equal(running.current.mode, "incremental");
+  assert.deepEqual(running.paused_full, paused);
+  gate.resolve(okResult());
+  await done;
+  const finished = await probe();
+  assert.equal(finished.last.status, "ok");
+  assert.deepEqual(finished.paused_full, paused);
 });

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { isSyncRunActive, syncRunSummary, type SyncMode } from "../model.ts";
+import { isSyncRunActive, pauseSummary, syncRunSummary, type SyncMode } from "../model.ts";
 import type { SyncState } from "../useSync.ts";
 
 // The advanced manual-sync controls on the Settings page: pick the mode (default
@@ -60,6 +60,7 @@ export function SyncControls({ sync }: { sync: SyncState }) {
           {running ? "Syncing" : "Run sync"}
         </button>
       </div>
+      {sync.pausedFull && <p className="sync-status muted sync-pause" role="status">{pauseSummary(sync.pausedFull)}</p>}
       {summary ? (
         <p className={`sync-status muted${sync.error ? " sync-error" : ""}`} role="status">
           {summary}

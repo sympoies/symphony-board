@@ -174,8 +174,8 @@ Postgres data and contract volumes.
 | Postgres (`compose.pg.yaml`) | `INTERVAL=${SYNC_INTERVAL:-300}` s | every `FULL_EVERY=30` runs (~2.5 h) |
 | Standalone macOS app | `sync.interval_seconds=600` s | every `sync.full_interval_seconds=86400` s (1 day, wall-clock) |
 
-Set `FULL_EVERY=1` in Docker to run a full sweep every loop. Only full, complete
-sweeps soft-delete unseen items or intra-source edges.
+Set `FULL_EVERY=1` in Docker to request a full sweep every loop. A pending
+reserve pause takes precedence over this cadence and the startup rules below.
 
 The Docker daemon also runs a full sweep on every start. Set
 `SKIP_INITIAL_FULL=1` to start with an incremental run when the store already
@@ -187,6 +187,31 @@ scheduler, also set `FULL_EVERY` very high and request them with
 
 For thin local automation that needs the full open-work queue, query
 `GET /api/actionable` (the contract's `items[]` payload is windowed).
+
+### Leave GitHub budget for incremental syncs
+
+Set the top-level `github_full_sweep_reserve` in the sources JSON to a positive
+integer, for example `"github_full_sweep_reserve": 4500`. The setting is off
+when omitted. It applies separately to each GitHub App installation.
+
+Estimate the busiest hour of incremental GraphQL use **per installation**.
+Include every board sharing it and allow headroom for other clients and the
+largest project already in flight. For example, for 4,000 points of expected
+incremental traffic and 500 points of headroom, try 4,500. Check remaining
+points at reset and adjust. Leave room in the installation's budget for the
+sweep itself. A higher reserve can spread a sweep over more windows.
+
+At or above the threshold a project can start. Below it the sweep finishes
+admitted work, skips ahead to other eligible installations and waits when
+none can proceed. Reaching the reserve alone never triggers PAT fallback.
+The header and Settings show **Full sweep paused until** with the UTC reset
+time. Incrementals can still run and spend the reserve.
+
+Both schedulers resume saved work on the first available tick at or after
+reset, including after a restart. For a one-shot CLI run, repeat the full
+command with the same configuration and source selection after reset.
+To go back, let the pending sweep finish, then remove the setting. If you
+already changed it, restore the original configuration to finish the sweep.
 
 ## Manual Sync and Config Control
 
