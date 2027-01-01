@@ -38,7 +38,7 @@ test("GitHub App auth mints an installation token and can coexist with PAT env t
     }));
 
     assert.deepEqual(tokens, [
-      { env: "github_app:AUTH_INSTALLATION_ID", value: "app-token-67890", kind: "github_app", strategy: "failover" },
+      { env: "github_app:AUTH_INSTALLATION_ID", value: "app-token-67890", installationKey: "api.github.com/67890", kind: "github_app", strategy: "failover" },
       { env: "AUTH_PAT", value: "pat-token", kind: "pat", strategy: "failover" },
     ]);
     assert.equal(seen[0]?.appId, "12345");
@@ -78,7 +78,7 @@ test("repo token pools can route a GitHub repo through a GitHub App while other 
       { env: "AUTH_PAT", value: "pat-token", kind: "pat", strategy: "failover" },
     ]);
     assert.deepEqual(await resolver.tokensForProject(cfg, "sympoies/repo"), [
-      { env: "github_app:AUTH_INSTALLATION_ID", value: "app-token-67890", kind: "github_app", strategy: "failover" },
+      { env: "github_app:AUTH_INSTALLATION_ID", value: "app-token-67890", installationKey: "api.github.com/67890", kind: "github_app", strategy: "failover" },
     ]);
   } finally {
     delete process.env.AUTH_PAT;
@@ -142,14 +142,14 @@ test("auth_policy routes repo bot pools through every GitHub App with budget-awa
     assert.deepEqual(await resolver.tokensForProject(cfg, "sympoies/private-repo"), [
       {
         env: "github_app:BOT_A_INSTALLATION_ID",
-        value: "app-token-1001",
+        value: "app-token-1001", installationKey: "api.github.com/1001",
         kind: "github_app",
         name: "example-bot-a",
         strategy: "budget_aware",
       },
       {
         env: "github_app:BOT_B_INSTALLATION_ID",
-        value: "app-token-1002",
+        value: "app-token-1002", installationKey: "api.github.com/1002",
         kind: "github_app",
         name: "example-bot-b",
         strategy: "budget_aware",
@@ -158,14 +158,14 @@ test("auth_policy routes repo bot pools through every GitHub App with budget-awa
     assert.deepEqual(await resolver.tokensForProject(cfg, "sympoies/mixed-repo"), [
       {
         env: "github_app:BOT_A_INSTALLATION_ID",
-        value: "app-token-1001",
+        value: "app-token-1001", installationKey: "api.github.com/1001",
         kind: "github_app",
         name: "example-bot-a",
         strategy: "budget_aware",
       },
       {
         env: "github_app:BOT_B_INSTALLATION_ID",
-        value: "app-token-1002",
+        value: "app-token-1002", installationKey: "api.github.com/1002",
         kind: "github_app",
         name: "example-bot-b",
         strategy: "budget_aware",
@@ -265,7 +265,7 @@ test("bot_then_pat preserves the PAT fallback when one bot mint fails, skipping 
     } as Partial<SourceConfig>);
 
     assert.deepEqual(await resolver.tokensForProject(cfg, "sympoies/mixed-repo"), [
-      { env: "github_app:BOT_B_INSTALLATION_ID", value: "app-token-1002", kind: "github_app", name: "example-bot-b", strategy: "budget_aware" },
+      { env: "github_app:BOT_B_INSTALLATION_ID", value: "app-token-1002", installationKey: "api.github.com/1002", kind: "github_app", name: "example-bot-b", strategy: "budget_aware" },
       { env: "AUTH_PAT", value: "pat-token", kind: "pat", strategy: "failover" },
     ]);
   } finally {

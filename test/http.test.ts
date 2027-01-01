@@ -4,6 +4,7 @@ import {
   createAuthSelectionState,
   nextAvailableToken,
   recordAuthAttemptDone,
+  reserveDeadline,
   resetAuthTokenSelectionStateForTests,
   selectAvailableToken,
   type AuthToken,
@@ -75,4 +76,21 @@ test("retry falls back to the PAT only once every bot is tried or blocked", () =
   ]);
   const tried = new Set<number>([0, 1]);
   assert.equal(nextAvailableToken(tokens, blocked, tried, 1), 2);
+});
+
+test("reserve follows an installation across renewed credentials and ignores REST and stale GraphQL windows", () => {
+  resetAuthTokenSelectionStateForTests();
+  const key = "example.org/42";
+  const tokens = [{ ...bot("first", "failover"), installationKey: key }];
+  const renewed = [{ ...bot("alias", "budget_aware"), installationKey: key }];
+  const selection = createAuthSelectionState(tokens, "graphql:github:example");
+  const resetAtMs = Date.now() + 3600_000;
+  recordAuthAttemptDone(tokens, 0, selection, { remaining: 12, resetAtMs });
+  recordAuthAttemptDone(renewed, 0, selection, { remaining: 1000, resetAtMs });
+  recordAuthAttemptDone(renewed, 0, selection, { remaining: 0, resetAtMs: resetAtMs - 1000 });
+  recordAuthAttemptDone(renewed, 0, createAuthSelectionState(renewed, "rest:github:example"), { remaining: 1, resetAtMs });
+  assert.equal(reserveDeadline(key, 12), null);
+  assert.equal(reserveDeadline(key, 13), resetAtMs);
+  recordAuthAttemptDone(renewed, 0, selection, { remaining: 5000, resetAtMs: resetAtMs + 3600_000 });
+  assert.equal(reserveDeadline(key, 13), null);
 });

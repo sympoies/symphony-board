@@ -324,17 +324,20 @@ export class GitHubSource implements Source {
     const records: RawRecord[] = [];
     const now = new Date().toISOString();
     let latest: string | null = null;
-    let complete = this.partialReason === null;
-    let firstError: string | null = this.partialReason;
-    let holdWatermark = this.partialReason !== null;
+    const projects = opts.project ? [opts.project.path] : this.projects;
+    if (opts.project && !this.projects.includes(opts.project.path)) throw Error(`missing token for project: ${opts.project.path}`);
+    const partialReason = opts.project ? null : this.partialReason;
+    let complete = partialReason === null;
+    let firstError: string | null = partialReason;
+    let holdWatermark = partialReason !== null;
     // Only a full sweep waits out a secondary rate limit. An incremental sync
     // ends partial instead, and the next one reads the same changes.
-    const limitWaits = opts.full ? new SecondaryRateLimitWaits() : null;
-    if (this.partialReason) {
+    const limitWaits = opts.full ? new SecondaryRateLimitWaits(opts.project?.retries) : null;
+    if (partialReason) {
       log.warn(`[${this.descriptor.sourceId}] ${this.partialReason}; marking sweep partial so unseen projects are not tombstoned`);
     }
 
-    for (const project of this.projects) {
+    for (const project of projects) {
       log.info(`[${this.descriptor.sourceId}] project ${project}: GraphQL fetch start`);
       const [owner, name] = project.split("/");
       const { gql } = this.clientsFor(project);
@@ -375,6 +378,7 @@ export class GitHubSource implements Source {
               data = await gql(kind === "issue" ? ISSUE_Q : PR_Q, { owner, name, cursor, first: pageSize });
             }
             const conn = data?.repository?.[kind === "issue" ? "issues" : "pullRequests"];
+            if (!conn && opts.project) throw Error("missing project connection");
             if (!conn) break;
             let stop = false;
             for (const node of conn.nodes) {
@@ -434,7 +438,7 @@ export class GitHubSource implements Source {
         }
       }
     }
-    const activityProjects = [...this.projects];
+    const activityProjects = [...projects];
     for (let project = activityProjects.shift(); project; project = activityProjects.shift()) {
       const { gql, rest } = this.clientsFor(project);
       if (!rest) continue;
