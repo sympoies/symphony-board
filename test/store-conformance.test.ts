@@ -675,6 +675,27 @@ for (const driver of DRIVERS) {
     await store.close();
   });
 
+  t("GitHub scoped removals match provider casing and leave siblings live", async () => {
+    const store = await driver.open();
+    const old = "2026-01-01T00:00:00Z";
+    const now = "2026-02-01T00:00:00Z";
+    try {
+      await store.ensureSource({ sourceId: SOURCE, kind: "github", host: "github.com", displayName: null }, old);
+      for (const projectPath of ["Org/Repo", "Org/Other"]) {
+        await store.upsertItem(fixtureItem({ projectPath, externalId: projectPath }), "github/1", old);
+        await store.upsertReviewThread(fixtureReviewThread({ projectPath, externalId: projectPath }), old);
+      }
+      assert.deepEqual([
+        await store.softDeleteUnseenItems(SOURCE, now, now, "org/repo"),
+        await store.softDeleteUnseenReviewThreads(SOURCE, now, now, "org/repo"),
+      ], [1, 1]);
+      assert.deepEqual((await store.listLiveItems()).map(i => i.project_path), ["Org/Other"]);
+      assert.deepEqual((await store.listLiveReviewThreads()).map(t => t.project_path), ["Org/Other"]);
+    } finally {
+      await store.close();
+    }
+  });
+
   t("project progress and removals commit together across handles", async () => {
     const { a, b, cleanup } = await driver.openShared();
     const old = "2026-01-01T00:00:00Z";

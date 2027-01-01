@@ -391,7 +391,7 @@ export class GitHubSource implements Source {
               // This loop is the only path that writes an issue's raw (full and
               // incremental alike; the by-number detail and CI refresh paths are
               // PR-only), so resolving here covers every tracker payload stored.
-              if (kind === "issue") refsError = (await this.resolveTrackerRefs(gql, project, node, opts.full)) ?? refsError;
+              if (kind === "issue") refsError = (await this.resolveTrackerRefs(gql, project, node, opts)) ?? refsError;
               const payload = JSON.stringify(node);
               records.push({
                 entityKind: kind,
@@ -484,8 +484,8 @@ export class GitHubSource implements Source {
   // none of its edges, and a full + complete sweep tombstones every intra-source
   // edge it did not see. In a full sweep a secondary rate limit is thrown, so
   // the project's issues are read again after the wait.
-  private async resolveTrackerRefs(gql: GqlClient, project: string, node: any, full: boolean): Promise<string | null> {
-    const targets = trackerRefTargets(node, this.trackedProjects);
+  private async resolveTrackerRefs(gql: GqlClient, project: string, node: any, opts: FetchOptions): Promise<string | null> {
+    const targets = trackerRefTargets(node, opts.project?.trackerProjects ?? this.trackedProjects);
     if (targets.length === 0) return null;
     const resolved: TrackerRefs = {};
     try {
@@ -499,7 +499,7 @@ export class GitHubSource implements Source {
         }
       }
     } catch (err) {
-      if (full && isGithubSecondaryRateLimit(err)) throw err;
+      if (opts.full && isGithubSecondaryRateLimit(err)) throw err;
       log.warn(`[${this.descriptor.sourceId}] project ${project}: issue #${node?.number} tracker refs failed: ${(err as Error).message}`);
       return `${project} #${node?.number} tracker refs: ${(err as Error).message}`;
     }

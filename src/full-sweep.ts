@@ -7,12 +7,14 @@ import { deriveLifecycle } from "./model/edges.ts";
 import type { EdgeType, ItemState } from "./model/types.ts";
 import { reserveDeadline, type AuthToken } from "./sources/http.ts";
 import { capWatermarkAtRunStart, enrichCommitFiles, finishSource, syncSource, type SyncOptions, type SyncReport } from "./sync-engine.ts";
+import type { SourceRunTelemetry } from "./sources/types.ts";
 import type { PreparedSource } from "./sync-runner.ts";
 
 interface Leg {
   sourceId: string;
   done: string[];
   retries: { waits: number; waitedMs: number };
+  telemetry?: SourceRunTelemetry;
   report: SyncReport | null;
   finished: boolean;
 }
@@ -102,7 +104,7 @@ function admission(tokens: AuthToken[], sweep: SweepProgress, policy: SweepPolic
 
 // A different process may have advanced or finished this sweep while the
 // writer slot was free. Never overwrite its work with an old snapshot.
-async function yieldWriter(store: Store, sweep: SweepProgress, policy: SweepPolicy): Promise<void> {
+export async function yieldWriter(store: Store, sweep: SweepProgress, policy: SweepPolicy): Promise<void> {
   await store.releaseWriterLease();
   await policy.betweenProjects?.();
   if (!await store.acquireWriterLease() || await store.loadFullSweep() !== JSON.stringify(sweep)) {
@@ -143,11 +145,15 @@ export async function syncProjects(
 ): Promise<SyncReport | null> {
   const { source, projectTokens, telemetry } = prepared;
   if (!projectTokens) throw Error("Missing project routing");
-  if (telemetry && leg.report) {
-    telemetry.graphqlRequests = leg.report.graphqlRequests ?? 0;
-    telemetry.graphqlCost = leg.report.graphqlCost;
-    telemetry.graphqlCostUnknown = leg.report.graphqlCostUnknown;
+  // Failed attempts spend points too, even before the first project commits.
+  // Persist only the counters, independently of the committed project totals.
+  if (telemetry) {
+    Object.assign(telemetry, leg.telemetry);
+    leg.telemetry = telemetry;
   }
+  // A completed project's pool can expire while suspended. Its issues
+  // remain valid targets for trackers read with another project's client.
+  const trackerProjects = new Set([...projectTokens.keys()].map(path => path.toLowerCase()));
   let failure: SyncReport | null = null;
   let deferred = false;
   for (const [path, tokens] of projectTokens) {
@@ -160,7 +166,7 @@ export async function syncProjects(
     }
     const report = await syncSource(store, source, null, {
       ...opts,
-      project: { path, retries: leg.retries, sweepStart: sweep.startedAt },
+      project: { path, trackerProjects, retries: leg.retries, sweepStart: sweep.startedAt },
       onCommit: async (tx, part) => {
         // Persist any new deadline before another process can take the lease.
         admission(tokens, sweep, policy);
@@ -176,7 +182,7 @@ export async function syncProjects(
     if (opts.dryRun) leg.report = accumulated(leg.report, report);
     else if (leg.done.length < projectTokens.size) await yieldWriter(store, sweep, policy);
   }
-  if (deferred) return null;
+  if (deferred && !failure) return null;
   const totals = leg.report ?? failure;
   if (!totals) throw Error("No configured GitHub projects");
   const report = { ...totals };
@@ -188,7 +194,7 @@ export async function syncProjects(
     report.graphqlCost = telemetry?.graphqlCost ?? null;
     report.graphqlCostUnknown = telemetry?.graphqlCostUnknown ?? null;
   }
-  if (opts.dryRun) return report;
+  if (deferred || opts.dryRun) return report;
   const now = new Date().toISOString();
   await store.transaction(async tx => {
     await tx.ensureSource(source.descriptor, now);

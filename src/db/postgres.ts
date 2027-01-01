@@ -494,7 +494,7 @@ export class PgStore implements Store {
     const r = await this.#q`
       UPDATE item SET deleted_at = ${nowIso}
       WHERE source_id = ${sourceId} AND deleted_at IS NULL AND last_seen_at < ${cutoff}
-        AND (${nz(project)}::text IS NULL OR project_path = ${nz(project)})`;
+        AND (${nz(project)}::text IS NULL OR lower(project_path) = lower(${nz(project)}::text))`;
     return r.count;
   }
 
@@ -510,7 +510,7 @@ export class PgStore implements Store {
     const r = await this.#q`
       UPDATE review_thread SET deleted_at = ${nowIso}
       WHERE source_id = ${sourceId} AND deleted_at IS NULL AND last_seen_at < ${cutoff}
-        AND (${nz(project)}::text IS NULL OR project_path = ${nz(project)})`;
+        AND (${nz(project)}::text IS NULL OR lower(project_path) = lower(${nz(project)}::text))`;
     return r.count;
   }
 

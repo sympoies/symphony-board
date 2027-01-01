@@ -9,7 +9,7 @@ import type { SyncRunDTO } from "@symphony-board/contract";
 import type { AppConfig, SourceConfig } from "./config.ts";
 import { commitFilesPerSweep, projectPaths, sourceEnabled, sourceTokenEnvNames } from "./config.ts";
 import { createAuthTokenResolver, type AuthTokenResolver } from "./auth.ts";
-import { saveFinishedLeg, sourceLeg, startSweep, SweepInterrupted, syncProjects, type SweepPolicy } from "./full-sweep.ts";
+import { saveFinishedLeg, sourceLeg, startSweep, SweepInterrupted, syncProjects, yieldWriter, type SweepPolicy } from "./full-sweep.ts";
 import type { AuthToken } from "./sources/http.ts";
 import type { Store } from "./db/store.ts";
 import { openConfiguredStore } from "./db/factory.ts";
@@ -182,6 +182,12 @@ export async function executeSyncRun(
 
     for (const [index, entry] of prepared.entries()) {
       const { config, source, telemetry } = entry;
+      if (sweep && policy && !opts.dryRun && index > 0) {
+        // A deferred or failed leg may have no project commit to save its
+        // deadlines and counters. Recheck this snapshot after yielding.
+        await store.saveFullSweep(JSON.stringify(sweep));
+        await yieldWriter(store, sweep, policy);
+      }
       const leg = sweep && sourceLeg(sweep, config.source_id);
       const prev = full ? null : await store.getWatermark(config.source_id);
       // Announce the in-flight source before the (possibly slow) fetch so a tail of
@@ -229,7 +235,7 @@ export async function executeSyncRun(
         soft_deleted_edges: rep.softDeletedEdges,
         error: rep.error,
       });
-      if (rep.status !== "error") hasCommittedLeg = true;
+      if (rep.status !== "error" && (!policy?.resumeAt || leg?.finished || leg?.done.length)) hasCommittedLeg = true;
       if (!opts.finalEmitOnly && index < prepared.length - 1) await publish(true);
       onProgress?.({ sources: [...results], active_source_id: null, emitted });
     }
@@ -249,7 +255,9 @@ export async function executeSyncRun(
       if (!opts.dryRun) await store.saveFullSweep(JSON.stringify(sweep));
       if (!opts.finalEmitOnly && results.some(r => r.source_id === prepared.at(-1)?.config.source_id)) await publish(true);
       log.info(`Full sweep ${sweep.id} paused until ${sweep.resumeAt}`);
-      return { status: "paused", resumeAt: sweep.resumeAt, sources: results, totals, emitted, error: null };
+      const error = emitError ?? results.find(r => r.status === "error")?.error
+        ?? results.find(r => r.status === "partial")?.error ?? null;
+      return { status: "paused", resumeAt: sweep.resumeAt, sources: results, totals, emitted, error };
     }
     if (sweep && !opts.dryRun) await store.saveFullSweep(null);
     await publish(false);
@@ -311,12 +319,14 @@ export async function runConfiguredSync(
     const projectTokens = sc.kind === "github"
       ? new Map(await Promise.all(projectPaths(sc).map(async (projectPath) => [projectPath, forRun(await authTokenResolver.tokensForProject(sc, projectPath))] as const)))
       : new Map<string, typeof tokens>();
-    // A configured GitHub App mint that hard-failed (no usable fallback token in
-    // its pool) is an actionable auth error, not a benign "token unset" skip:
-    // surface it so the run fails without labelling this source as complete
-    // or fetch the repo with credentials outside its selected pool.
     const mintFailure = authTokenResolver.hardMintFailure?.(sc) ?? null;
-    if (mintFailure) {
+    // A resumable sweep checks each unfinished route separately. An empty
+    // project pool stays empty, so it cannot fall back to the source token
+    // or veto a sibling whose credentials are still usable.
+    const projectSweep = policy && sc.kind === "github";
+    if (mintFailure && projectSweep) {
+      log.warn(`[${sc.source_id}] GitHub App token mint failed: ${mintFailure}`);
+    } else if (mintFailure) {
       const error = `GitHub App token mint failed with no usable fallback token: ${mintFailure}`;
       log.error(`error ${sc.source_id}: ${error}`);
       errored.push({
@@ -335,7 +345,7 @@ export async function runConfiguredSync(
       continue;
     }
     const hasAnyTokens = tokens.length > 0 || (sc.kind === "github" && [...projectTokens.values()].some((projectTokenSet) => projectTokenSet.length > 0));
-    if (!hasAnyTokens && !(policy && sc.kind === "github")) {
+    if (!hasAnyTokens && !projectSweep) {
       const envNames = sourceTokenEnvNames(sc).join(", ");
       log.warn(`skip ${sc.source_id}: none of token envs [${envNames}] are set`);
       skipped.push(sc.source_id);

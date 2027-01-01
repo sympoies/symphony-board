@@ -512,7 +512,7 @@ export class SqliteStore implements Store {
 
   async softDeleteUnseenItems(sourceId: string, cutoff: string, nowIso: string, project?: string): Promise<number> {
     const r = this.#db
-      .prepare(`UPDATE item SET deleted_at=? WHERE source_id=? AND deleted_at IS NULL AND last_seen_at < ? AND (? IS NULL OR project_path=?)`)
+      .prepare(`UPDATE item SET deleted_at=? WHERE source_id=? AND deleted_at IS NULL AND last_seen_at < ? AND (? IS NULL OR project_path=? COLLATE NOCASE)`)
       .run(nowIso, sourceId, cutoff, nz(project), nz(project));
     return Number(r.changes);
   }
@@ -529,7 +529,7 @@ export class SqliteStore implements Store {
 
   async softDeleteUnseenReviewThreads(sourceId: string, cutoff: string, nowIso: string, project?: string): Promise<number> {
     const r = this.#db
-      .prepare(`UPDATE review_thread SET deleted_at=? WHERE source_id=? AND deleted_at IS NULL AND last_seen_at < ? AND (? IS NULL OR project_path=?)`)
+      .prepare(`UPDATE review_thread SET deleted_at=? WHERE source_id=? AND deleted_at IS NULL AND last_seen_at < ? AND (? IS NULL OR project_path=? COLLATE NOCASE)`)
       .run(nowIso, sourceId, cutoff, nz(project), nz(project));
     return Number(r.changes);
   }

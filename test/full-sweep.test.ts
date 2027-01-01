@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -181,4 +181,123 @@ test("a failed activity read and a missing credential cannot commit project data
   assert.equal((await store.listLiveItems()).length, 2);
   assert.equal(await store.getWatermark(sourceId), null);
   assert.equal(await store.loadFullSweep(), null);
+});
+
+// Two project pools share one installation. The first GraphQL response puts
+// the second project below the reserve until the clock reaches reset.
+function sweepFixture(t: TestContext) {
+  const start = Date.parse("2026-06-01T00:00:00Z");
+  const reset = new Date(start + 3600_000).toISOString();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const dir = mkdtempSync(join(tmpdir(), "sweep-"));
+  t.after(() => {
+    resetAuthTokenSelectionStateForTests();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const cfg: AppConfig = { db_path: join(dir, "store.db"), github_full_sweep_reserve: 100,
+    sources: [{ source_id: sourceId, kind: "github", host: "example.org", graphql_url: "https://example.org/graphql",
+      token_env: "FIXTURE", projects: ["org/one", "org/two"] }] };
+  const reads: string[] = [];
+  const pool = async (path = "default") => [{ env: path, value: path, installationKey: "shared" }];
+  const faults = { activity: false, mint: false };
+  let mintError: string | null = null;
+  const authTokenResolver = {
+    tokensForSource: () => pool(), resolveSourceTokens: () => pool(),
+    tokensForProject: async (_: unknown, path: string) => {
+      if (faults.mint && path === "org/one") {
+        mintError = "installation unavailable";
+        return [];
+      }
+      return pool(path);
+    },
+    hardMintFailure: () => mintError,
+  };
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    const { pathname } = new URL(input);
+    if (pathname !== "/graphql") {
+      if (faults.activity) return Response.json({}, { status: 403 });
+      return Response.json(pathname.split("/").length === 4 ? { default_branch: "main" } : []);
+    }
+    const { query, variables } = JSON.parse(String(init.body));
+    if (query.includes("query TrackerRefs")) {
+      return Response.json({ data: { t0: { issueOrPullRequest: { id: "target", state: "OPEN" } } } });
+    }
+    const issue = query.includes("issues(");
+    if (issue) reads.push(variables.name);
+    const nodes = faults.mint && issue && variables.name === "two" ? [{
+      id: "tracker", number: 1, state: "OPEN", title: "Tracker", repository: { nameWithOwner: "org/two" },
+      body: "## Phase table\n\n- [ ] **A** First: org/one#1", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    }] : [];
+    const conn = { nodes, pageInfo: { hasNextPage: false } };
+    return Response.json({ data: { repository: { issues: conn, pullRequests: conn },
+      rateLimit: { remaining: 99, resetAt: reset, cost: 3 } } });
+  });
+  return { cfg, authTokenResolver, reads, faults };
+}
+
+test("resume reads only the unfinished project when the completed pool cannot renew", async t => {
+  const { cfg, authTokenResolver, reads, faults } = sweepFixture(t);
+  const run = () => runConfiguredSync(cfg, full, null, { authTokenResolver });
+  assert.equal((await run()).status, "paused");
+  assert.deepEqual(reads, ["one"]);
+  faults.mint = true;
+  t.mock.timers.tick(3600_000);
+  const result = await run();
+  assert.deepEqual(reads, ["one", "two"]);
+  assert.equal(result.status, "ok");
+  const store = await openConfiguredStore(cfg);
+  t.after(() => store.close());
+  assert.equal(await store.loadFullSweep(), null);
+  assert.deepEqual((await store.listLiveEdges()).map(e => e.to_external_id), ["target"]);
+  assert.equal((await store.overview(10)).sync_runs.length, 1);
+});
+
+test("a reserve pause reports failed activity and counts the failed attempt on resume", async t => {
+  const { cfg, authTokenResolver, reads, faults } = sweepFixture(t);
+  const run = () => runConfiguredSync(cfg, full, null, { authTokenResolver });
+  faults.activity = true;
+  const paused = await run();
+  assert.equal(paused.status, "paused");
+  assert.equal(paused.sources[0]?.status, "partial");
+  assert.match(paused.error ?? "", /org\/one activity/);
+  assert.equal(paused.sources[0]?.graphql_cost, 6);
+  const store = await openConfiguredStore(cfg);
+  t.after(() => store.close());
+  assert.equal(await store.getWatermark(sourceId), null);
+  assert.equal((await store.overview(10)).sync_runs.length, 0);
+  assert.deepEqual(JSON.parse((await store.loadFullSweep())!).legs[0].done, []);
+  faults.activity = false;
+  t.mock.timers.tick(3600_000);
+  resetAuthTokenSelectionStateForTests();
+  assert.equal((await run()).status, "ok");
+  assert.deepEqual(reads, ["one", "one", "two"]);
+  const history = (await store.overview(10)).sync_runs;
+  assert.equal(history.length, 1);
+  assert.equal(history[0]?.graphql_requests, 6);
+  assert.equal(history[0]?.graphql_cost, 18);
+});
+
+test("an incremental acquires the controller and writer between single-project sources", async t => {
+  const { cfg, authTokenResolver, reads } = sweepFixture(t);
+  const first = cfg.sources[0]!;
+  cfg.sources = [{ ...first, projects: ["org/one"] },
+    { ...first, source_id: "github:second", projects: ["org/two"] }];
+  // Neither source needs to wait for a reset.
+  t.mock.timers.tick(3600_000);
+  const controller = new SyncController({
+    run: (req, onProgress, yieldSlot) => runConfiguredSync(cfg, req, null, {
+      authTokenResolver, onProgress,
+      betweenProjects: async () => {
+        const released = yieldSlot();
+        const incremental = controller.start({ ...full, mode: "incremental", sourceId }, "manual");
+        await incremental.done;
+        assert.equal(incremental.accepted, true);
+        assert.equal(incremental.status.status, "ok");
+        await released;
+      },
+    }),
+  });
+  await controller.runScheduled(true);
+  assert.equal(controller.lastRun()?.status, "ok");
+  assert.deepEqual(reads, ["one", "one", "two"]);
 });
